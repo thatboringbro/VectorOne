@@ -11,4 +11,5 @@ venv/
 __pycache__/
 .env
 Brain/VectorOneBackend/.env
+Brain/logs/
 .vectorone.lock

@@ -1,0 +1,70 @@
+title: Suspicious Script Dropped in User Staging Directory
+id: 4c19b50d-e2a7-42c7-a1ab-7e001ac50f23
+status: stable
+description: Detects script files created in Downloads or temporary staging paths.
+references: []
+author: VectorOne educational starter pack
+date: 2026/12/04
+tags:
+  - attack.execution
+  - attack.t1059
+logsource:
+  category: file_event
+  product: windows
+level: high
+detection:
+  selection_extension:
+    TargetFilename|endswith:
+      - .ps1
+      - .vbs
+      - .hta
+      - .bat
+  selection_staging:
+    TargetFilename|contains:
+      - Downloads
+      - Temp
+      - /tmp/
+  condition: selection_extension and selection_staging
+---
+title: Persistence via Startup Folder File Creation
+id: 3fd0c546-23f2-4c12-8d66-a34adfcb89ed
+status: stable
+description: Detects file creation in common autostart and init locations.
+references: []
+author: VectorOne educational starter pack
+date: 2026/12/04
+tags:
+  - attack.persistence
+  - attack.t1547.001
+logsource:
+  category: file_event
+level: medium
+detection:
+  selection:
+    TargetFilename|contains:
+      - Startup
+      - /etc/init
+      - systemd
+      - LaunchAgents
+  condition: selection
+---
+title: Masquerading Double-Extension Executable
+id: a02f878d-074b-4ced-a94a-75ff5d1057c1
+status: stable
+description: Detects executable files using a common document or image extension as a lure.
+references: []
+author: VectorOne educational starter pack
+date: 2026/12/04
+tags:
+  - attack.defense_evasion
+  - attack.t1036.007
+logsource:
+  category: file_event
+level: high
+detection:
+  selection:
+    TargetFilename|endswith:
+      - .pdf.exe
+      - .docx.exe
+      - .jpg.exe
+  condition: selection

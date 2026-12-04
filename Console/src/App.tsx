@@ -1,12 +1,14 @@
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import {
   Activity,
+  Archive,
   AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
   CircleHelp,
   Clock3,
+  FileCode2,
   FileWarning,
   Filter,
   HardDrive,
@@ -16,10 +18,14 @@ import {
   LockKeyhole,
   LogOut,
   Mail,
+  Copy,
+  Radio,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   UserRound,
   X,
 } from 'lucide-react'
@@ -28,18 +34,88 @@ import './auth.css'
 import './response.css'
 import './event-details.css'
 import './fleet.css'
+import './quarantine.css'
+import './rules.css'
+import './siem.css'
+
+type MitreTechnique = {
+  id: string
+  name: string
+  tactic: string
+  description: string
+  sandboxes: string[]
+}
+
+type MitreContext = {
+  source: 'virustotal_sandbox' | 'local_heuristic'
+  techniques: MitreTechnique[]
+}
+
+type RuleMatch = {
+  type: 'YARA' | 'SIGMA'
+  rule_name?: string
+  rule_id?: string
+  title?: string
+  namespace?: string
+  description: string
+  severity: string
+  level?: string
+  tags: string[]
+  mitre_techniques: string[]
+  matched_strings?: { identifier: string; offset: number; matched_data: string }[]
+  matched_fields?: { field: string; modifier: string; expected: unknown; actual_value: unknown }[]
+}
+
+type RuleDefinition = {
+  type: 'YARA' | 'SIGMA'
+  name: string
+  title: string
+  severity: string
+  level?: string
+  description: string
+  tags: string[]
+  source_file: string
+  raw_content: string
+}
+
+type RuleCatalog = {
+  yara_available: boolean
+  sigma_available: boolean
+  rules: RuleDefinition[]
+}
+
+type SIEMStatus = {
+  status: 'disabled' | 'connected' | 'degraded'
+  enabled: boolean
+  type: 'splunk_hec' | 'http_webhook' | 'syslog'
+  endpoint_url: string
+  auth_token_masked: string
+  index: string
+  verify_tls: boolean
+  forward_clean_events: boolean
+  configuration_error: string | null
+  queue_depth: number
+  total_queued: number
+  total_sent: number
+  total_failed: number
+  last_sent_at: string | null
+  last_error: string | null
+}
 
 type EventRecord = {
   id: number
   filename: string
   username: string
   filetype: string
+  file_size?: number | null
   datecreated: string
   filehash: string
   filepath: string
   device_name: string
   mitre_id: string | null
   mitre_tactics: string | null
+  mitre_context: MitreContext
+  rule_matches: RuleMatch[]
   verdict: string
   response_status: string | null
   virustotal_result: string | null
@@ -68,6 +144,31 @@ type AgentRecord = {
   os_version: string
   status: 'online' | 'offline'
   last_seen: string
+}
+
+type QuarantineAuditEntry = {
+  id: number
+  quarantine_id: string
+  action: string
+  actor: 'analyst' | 'agent'
+  details: Record<string, unknown> | null
+  timestamp: string
+}
+
+type QuarantineRecord = {
+  quarantine_id: string
+  event_id: number | null
+  agent_id: string
+  hostname: string
+  original_path: string
+  file_name: string
+  sha256: string
+  file_size: number
+  vault_path: string | null
+  status: string
+  isolated_at: string | null
+  updated_at: string
+  audit_history: QuarantineAuditEntry[]
 }
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
@@ -142,13 +243,14 @@ function App() {
 }
 
 function Dashboard({ token, analyst, onSignOut }: { token: string; analyst: AnalystProfile; onSignOut: () => void }) {
-  const [activeView, setActiveView] = useState<'events' | 'endpoints' | 'history'>('events')
+  const [activeView, setActiveView] = useState<'events' | 'endpoints' | 'history' | 'quarantine' | 'rules' | 'siem'>('events')
   const [events, setEvents] = useState<EventRecord[]>([])
   const [query, setQuery] = useState('')
   const [verdictFilter, setVerdictFilter] = useState('all')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [queueingId, setQueueingId] = useState<number | null>(null)
+  const [enrichingId, setEnrichingId] = useState<number | null>(null)
   const [quarantineTarget, setQuarantineTarget] = useState<EventRecord | null>(null)
   const [expandedEventId, setExpandedEventId] = useState<number | null>(null)
   const [notice, setNotice] = useState('')
@@ -193,17 +295,38 @@ function Dashboard({ token, analyst, onSignOut }: { token: string; analyst: Anal
       const response = await fetch(`${API_BASE}/api/commands/issue`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ filepath: event.filepath, action: 'quarantine' }),
+        body: JSON.stringify({ filepath: event.filepath, action: 'quarantine', event_id: event.id }),
       })
       const result = await response.json()
       if (!response.ok) throw new Error(result.detail || `Brain returned HTTP ${response.status}`)
-      setNotice(`Quarantine command #${result.id} queued. The Agent will process it on its next poll.`)
+      setNotice(`Isolation request #${result.id} queued for the encrypted quarantine vault.`)
       setQuarantineTarget(null)
       void loadEvents()
     } catch (queueError) {
       setNotice(queueError instanceof Error ? queueError.message : 'Unable to queue command')
     } finally {
       setQueueingId(null)
+    }
+  }
+
+  async function enrichMitre(event: EventRecord) {
+    setEnrichingId(event.id)
+    setNotice('')
+    try {
+      const response = await fetch(`${API_BASE}/api/detections/${event.id}/enrich-mitre`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.detail || `Brain returned HTTP ${response.status}`)
+      setEvents((currentEvents) =>
+        currentEvents.map((currentEvent) => currentEvent.id === event.id ? result as EventRecord : currentEvent),
+      )
+      setNotice(`MITRE context refreshed for event EV-${event.id.toString().padStart(5, '0')}.`)
+    } catch (enrichError) {
+      setNotice(enrichError instanceof Error ? enrichError.message : 'Unable to refresh MITRE context')
+    } finally {
+      setEnrichingId(null)
     }
   }
 
@@ -221,7 +344,10 @@ function Dashboard({ token, analyst, onSignOut }: { token: string; analyst: Anal
         <div className="brand-mark"><ShieldAlert size={19} strokeWidth={1.8} /></div>
         <button className={`rail-item ${activeView === 'events' ? 'active' : ''}`} onClick={() => setActiveView('events')} aria-label="Detection events" title="Detection events"><Activity size={18} /></button>
         <button className={`rail-item ${activeView === 'endpoints' ? 'active' : ''}`} onClick={() => setActiveView('endpoints')} aria-label="Endpoints" title="Endpoints"><HardDrive size={18} /></button>
+        <button className={`rail-item ${activeView === 'quarantine' ? 'active' : ''}`} onClick={() => setActiveView('quarantine')} aria-label="Quarantine vault" title="Quarantine vault"><Archive size={18} /></button>
         <button className={`rail-item ${activeView === 'history' ? 'active' : ''}`} onClick={() => setActiveView('history')} aria-label="Response history" title="Response history"><History size={18} /></button>
+        <button className={`rail-item ${activeView === 'rules' ? 'active' : ''}`} onClick={() => setActiveView('rules')} aria-label="Detection rules" title="Detection rules"><FileCode2 size={18} /></button>
+        <button className={`rail-item ${activeView === 'siem' ? 'active' : ''}`} onClick={() => setActiveView('siem')} aria-label="SIEM telemetry" title="SIEM telemetry"><Radio size={18} /></button>
         <div className="rail-spacer" />
         <button className="rail-item" aria-label="Help" title="Help"><CircleHelp size={18} /></button>
         <div className="operator-mark">SOC</div>
@@ -243,12 +369,12 @@ function Dashboard({ token, analyst, onSignOut }: { token: string; analyst: Anal
         </header>
 
         <div className="page-content">
-          <div className="breadcrumb"><span>SECURITY OPERATIONS</span><span className="crumb-sep">/</span><strong>{activeView === 'events' ? 'DETECTION EVENTS' : activeView === 'endpoints' ? 'ENDPOINTS' : 'RESPONSE HISTORY'}</strong></div>
+          <div className="breadcrumb"><span>SECURITY OPERATIONS</span><span className="crumb-sep">/</span><strong>{activeView === 'events' ? 'DETECTION EVENTS' : activeView === 'endpoints' ? 'ENDPOINTS' : activeView === 'quarantine' ? 'QUARANTINE VAULT' : activeView === 'rules' ? 'DETECTION RULES' : activeView === 'siem' ? 'SIEM TELEMETRY' : 'RESPONSE HISTORY'}</strong></div>
           <section className="page-heading">
             <div>
-              <div className="eyebrow"><span className="eyebrow-line" /> {activeView === 'events' ? 'ENDPOINT TELEMETRY' : activeView === 'endpoints' ? 'MANAGED ASSETS' : 'ANALYST RESPONSE AUDIT'}</div>
-              <h1>{activeView === 'events' ? 'Detection events' : activeView === 'endpoints' ? 'Endpoints' : 'Response history'}</h1>
-              <p className="subtitle">{activeView === 'events' ? 'File activity observed by VectorOne endpoint agents' : activeView === 'endpoints' ? 'Live connection health for registered VectorOne agents' : 'Threats and analyst-issued endpoint response actions'}</p>
+              <div className="eyebrow"><span className="eyebrow-line" /> {activeView === 'events' ? 'ENDPOINT TELEMETRY' : activeView === 'endpoints' ? 'MANAGED ASSETS' : activeView === 'quarantine' ? 'ENCRYPTED FILE ISOLATION' : activeView === 'rules' ? 'EXPLAINABLE DETECTION' : activeView === 'siem' ? 'ASYNC EVENT SHIPMENT' : 'ANALYST RESPONSE AUDIT'}</div>
+              <h1>{activeView === 'events' ? 'Detection events' : activeView === 'endpoints' ? 'Endpoints' : activeView === 'quarantine' ? 'Quarantine vault' : activeView === 'rules' ? 'Detection rules' : activeView === 'siem' ? 'SIEM & telemetry' : 'Response history'}</h1>
+              <p className="subtitle">{activeView === 'events' ? 'File activity observed by VectorOne endpoint agents' : activeView === 'endpoints' ? 'Live connection health for registered VectorOne agents' : activeView === 'quarantine' ? 'Encrypted artifacts and analyst-controlled recovery workflows' : activeView === 'rules' ? 'Inspect active YARA and Sigma rules and their source definitions' : activeView === 'siem' ? 'Monitor structured security events and configured SIEM delivery' : 'Threats and analyst-issued endpoint response actions'}</p>
             </div>
             <div className="heading-status">
               <span className="status-icon"><LockKeyhole size={15} /></span>
@@ -304,20 +430,20 @@ function Dashboard({ token, analyst, onSignOut }: { token: string; analyst: Anal
                         <td className="event-id">EV-{event.id.toString().padStart(5, '0')}</td>
                         <td><VerdictBadge verdict={event.verdict} /></td>
                         <td className="file-cell"><button className="event-expand-button" aria-expanded={expandedEventId === event.id} onClick={(clickEvent) => { clickEvent.stopPropagation(); setExpandedEventId(expandedEventId === event.id ? null : event.id) }}><ChevronRight size={13} /><span className="event-file-label"><span className="file-name">{event.filename}</span><span className="file-path" title={event.filepath || 'No filepath stored'}>{event.filepath || 'PATH NOT AVAILABLE'}</span></span></button></td>
-                        <td><MitreBadge mitreId={event.mitre_id} tactics={event.mitre_tactics} /></td>
+                        <td><MitreBadges context={event.mitre_context} /></td>
                         <td className="hash-cell" title={event.filehash}>{event.filehash}</td>
                         <td className="user-cell">{event.username}</td>
                         <td className="time-cell">{event.datecreated}</td>
                         <td className="action-cell">{event.response_status ? <ResponseStatus status={event.response_status} /> : <button className="quarantine-button" disabled={!event.filepath || queueingId === event.id} onClick={(clickEvent) => { clickEvent.stopPropagation(); setQuarantineTarget(event) }} title={!event.filepath ? 'No filepath is available for this event' : 'Open quarantine confirmation'}>{queueingId === event.id ? <LoaderCircle size={13} className="spin" /> : <ShieldAlert size={13} />}<span>QUARANTINE</span></button>}</td>
                       </tr>
-                      {expandedEventId === event.id && <tr className="details-row" key={`${event.id}-details`}><td colSpan={8}><EventDetails event={event} /></td></tr>}
+                      {expandedEventId === event.id && <tr className="details-row" key={`${event.id}-details`}><td colSpan={8}><EventDetails event={event} token={token} onEnrich={() => void enrichMitre(event)} enriching={enrichingId === event.id} /></td></tr>}
                     </Fragment>
                   ))}
                 </tbody>
               </table>
             </div>
             <footer className="table-footer"><div><span className="footer-live-dot" /> LIVE POLL <span className="footer-separator">/</span> 10 SEC</div><div>SHOWING {filteredEvents.length} OF {events.length} EVENTS <span className="footer-separator">/</span> <span className="footer-lock"><ShieldCheck size={12} /> COMMANDS REQUIRE ANALYST ACTION</span></div></footer>
-          </section> : activeView === 'endpoints' ? <EndpointsPanel token={token} /> : <ResponseHistoryPanel token={token} />}
+          </section> : activeView === 'endpoints' ? <EndpointsPanel token={token} /> : activeView === 'quarantine' ? <QuarantineVaultPanel token={token} /> : activeView === 'rules' ? <RulesPanel token={token} /> : activeView === 'siem' ? <SIEMPanel token={token} /> : <ResponseHistoryPanel token={token} />}
           <footer className="page-footer"><span>VECTORONE SECURITY PLATFORM</span><span>ENDPOINT RESPONSE <b>●</b> OPERATIONAL</span></footer>
         </div>
       </main>
@@ -398,6 +524,391 @@ function EndpointsPanel({ token }: { token: string }) {
       <footer className="table-footer"><div><span className="footer-live-dot" /> AUTO-REFRESH <span className="footer-separator">/</span> 10 SEC</div><div>SHOWING {filteredAgents.length} OF {agents.length} ENDPOINTS <span className="footer-separator">/</span> OFFLINE AFTER 180 SEC</div></footer>
     </section>
   </>
+}
+
+function SIEMPanel({ token }: { token: string }) {
+  const [status, setStatus] = useState<SIEMStatus | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [testing, setTesting] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_BASE}/api/siem/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!response.ok) throw new Error(`Brain returned HTTP ${response.status}`)
+      setStatus((await response.json()) as SIEMStatus)
+      setError('')
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Unable to load SIEM status')
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
+
+  useEffect(() => {
+    const initialLoad = window.setTimeout(() => void loadStatus(), 0)
+    const poll = window.setInterval(() => void loadStatus(), 10_000)
+    return () => {
+      window.clearTimeout(initialLoad)
+      window.clearInterval(poll)
+    }
+  }, [loadStatus])
+
+  async function sendTestEvent() {
+    setTesting(true)
+    setNotice('')
+    try {
+      const response = await fetch(`${API_BASE}/api/siem/test`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.detail || `Brain returned HTTP ${response.status}`)
+      if (result.ok) {
+        setNotice(`Test event delivered (${result.status_code || 'syslog'} · ${result.latency_ms} ms).`)
+      } else {
+        setNotice(`Test event failed${result.status_code ? ` (HTTP ${result.status_code})` : ''}: ${result.error || 'Unknown SIEM error'}`)
+      }
+      await loadStatus()
+    } catch (testError) {
+      setNotice(testError instanceof Error ? testError.message : 'Unable to send SIEM test event')
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const sinkLabel = status?.type === 'splunk_hec'
+    ? 'Splunk HEC'
+    : status?.type === 'syslog'
+      ? 'Syslog'
+      : 'HTTP / JSON Webhook'
+
+  return <>
+    {notice && <div className="notice-bar" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss SIEM notification">×</button></div>}
+    {error && <div className="error-bar" role="alert"><AlertTriangle size={15} /><span>SIEM status unavailable: {error}</span></div>}
+    <section className="events-panel siem-panel">
+      <div className="panel-header">
+        <div className="panel-title"><span className="panel-index">06</span><h2>SIEM forwarder</h2><span className="result-count">{status ? status.queue_depth + ' QUEUED' : 'STATUS UNKNOWN'}</span></div>
+        <button className="icon-button" onClick={() => void loadStatus()} title="Refresh SIEM status" aria-label="Refresh SIEM status"><RefreshCw size={15} /></button>
+      </div>
+      {loading && !status
+        ? <div className="siem-loading"><LoaderCircle size={16} className="spin" /> Loading forwarder status</div>
+        : status && <>
+          <div className="siem-status-overview">
+            <div className={`siem-status-card siem-status-${status.status}`}>
+              <span>FORWARDER</span>
+              <strong>{status.status.toUpperCase()}</strong>
+              <small>{sinkLabel}</small>
+            </div>
+            <div className="siem-config-card">
+              <span>TARGET</span>
+              <strong title={status.endpoint_url || 'No endpoint configured'}>{status.endpoint_url || 'Not configured'}</strong>
+              <small>{status.enabled ? 'Enabled' : 'Disabled'} · TLS verification {status.verify_tls ? 'on' : 'off'}</small>
+            </div>
+            {status.type === 'splunk_hec' && <div className="siem-config-card">
+              <span>SPLUNK INDEX</span>
+              <strong>{status.index}</strong>
+              <small>Auth token {status.auth_token_masked ? 'configured and masked' : 'not configured'}</small>
+            </div>}
+          </div>
+          {(status.configuration_error || status.last_error) && <div className="siem-error-detail"><AlertTriangle size={13} /><span>{status.configuration_error || status.last_error}</span></div>}
+          <div className="siem-metrics">
+            <div><span>QUEUED</span><strong>{status.total_queued}</strong></div>
+            <div><span>SENT</span><strong>{status.total_sent}</strong></div>
+            <div><span>FAILED</span><strong>{status.total_failed}</strong></div>
+            <div><span>LAST SENT</span><strong>{status.last_sent_at ? new Date(status.last_sent_at).toLocaleString() : 'Never'}</strong></div>
+          </div>
+        </>}
+      <div className="siem-actions">
+        <div><strong>Send a synthetic ECS event</strong><small>Checks sink configuration and delivery without waiting for endpoint telemetry.</small></div>
+        <button className="siem-test-button" onClick={() => void sendTestEvent()} disabled={testing}>
+          {testing ? <LoaderCircle size={13} className="spin" /> : <Radio size={13} />}
+          {testing ? 'SENDING TEST' : 'SEND TEST EVENT'}
+        </button>
+      </div>
+      <footer className="table-footer"><div><span className="footer-live-dot" /> ASYNC DELIVERY <span className="footer-separator">/</span> RETRY ENABLED</div><div>METRICS PERSIST IN BRAIN SQLITE</div></footer>
+    </section>
+  </>
+}
+
+function RulesPanel({ token }: { token: string }) {
+  const [catalog, setCatalog] = useState<RuleCatalog | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [reloading, setReloading] = useState(false)
+  const [error, setError] = useState('')
+  const [selectedRule, setSelectedRule] = useState<RuleDefinition | null>(null)
+
+  const loadRules = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_BASE}/api/rules`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!response.ok) throw new Error(`Brain returned HTTP ${response.status}`)
+      setCatalog((await response.json()) as RuleCatalog)
+      setError('')
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Unable to load rules')
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
+
+  useEffect(() => {
+    const loadTimer = window.setTimeout(() => void loadRules(), 0)
+    return () => window.clearTimeout(loadTimer)
+  }, [loadRules])
+
+  async function reloadRules() {
+    setReloading(true)
+    setError('')
+    try {
+      const response = await fetch(`${API_BASE}/api/rules/reload`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.detail || `Brain returned HTTP ${response.status}`)
+      setCatalog(result as RuleCatalog)
+    } catch (reloadError) {
+      setError(reloadError instanceof Error ? reloadError.message : 'Unable to reload rules')
+    } finally {
+      setReloading(false)
+    }
+  }
+
+  const rules = catalog?.rules || []
+  return <>
+    {error && <div className="error-bar" role="alert"><AlertTriangle size={15} /><span>Rule catalog unavailable: {error}</span></div>}
+    <section className="events-panel rules-panel">
+      <div className="panel-header">
+        <div className="panel-title"><span className="panel-index">05</span><h2>Active rule pack</h2><span className="result-count">{rules.length} RULES</span></div>
+      </div>
+      <div className="rules-summary">
+        <span>YARA ENGINE <strong>{catalog?.yara_available ? 'AVAILABLE' : 'UNAVAILABLE'}</strong></span>
+        <span>SIGMA ENGINE <strong>{catalog?.sigma_available ? 'AVAILABLE' : 'UNAVAILABLE'}</strong></span>
+        <span>PACKS <strong>LOCAL / EXPLAINABLE</strong></span>
+      </div>
+      <div className="rules-toolbar">
+        <p>Inspect rule logic and the evidence it produces on matching telemetry.</p>
+        <button className="rules-reload" onClick={() => void reloadRules()} disabled={reloading}>
+          {reloading ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />}
+          {reloading ? 'RELOADING' : 'RELOAD RULES'}
+        </button>
+      </div>
+      {loading
+        ? <div className="rules-empty"><LoaderCircle size={16} className="spin" /> Loading rule catalog</div>
+        : rules.length === 0
+          ? <div className="rules-empty">No rules are currently loaded.</div>
+          : <div className="rule-catalog">
+            {rules.map((rule, index) => (
+              <button className="rule-catalog-card" key={`${rule.type}-${rule.name}-${index}`} onClick={() => setSelectedRule(rule)}>
+                <span className="rule-card-top">
+                  <span className={`rule-type-badge rule-type-${rule.type.toLowerCase()}`}>{rule.type}</span>
+                  <span className={`rule-severity rule-severity-${rule.severity.toLowerCase()}`}>{rule.level || rule.severity}</span>
+                </span>
+                <h3>{rule.title || rule.name}</h3>
+                <p>{rule.description || 'No description supplied.'}</p>
+                <span className="rule-source" title={rule.source_file}>{rule.source_file}</span>
+                <span className="rule-tag-list">{rule.tags.map((tag) => <span className="rule-tag" key={tag}>{tag}</span>)}</span>
+              </button>
+            ))}
+          </div>}
+      <footer className="table-footer"><div><span className="footer-live-dot" /> RULES LOADED AT STARTUP</div><div>YARA PAYLOAD CAP <span className="footer-separator">/</span> 256 KB</div></footer>
+    </section>
+    {selectedRule && <div className="rule-viewer-backdrop" role="presentation" onClick={() => setSelectedRule(null)}>
+      <aside className="rule-viewer" role="dialog" aria-modal="true" aria-labelledby="rule-viewer-title" onClick={(clickEvent) => clickEvent.stopPropagation()}>
+        <header>
+          <span className={`rule-type-badge rule-type-${selectedRule.type.toLowerCase()}`}>{selectedRule.type}</span>
+          <div className="rule-viewer-heading">
+            <h2 id="rule-viewer-title">{selectedRule.title || selectedRule.name}</h2>
+            <small>{selectedRule.source_file}</small>
+          </div>
+          <button className="rule-viewer-close" onClick={() => setSelectedRule(null)} aria-label="Close rule definition"><X size={15} /></button>
+        </header>
+        <pre><code>{selectedRule.raw_content}</code></pre>
+      </aside>
+    </div>}
+  </>
+}
+
+function QuarantineVaultPanel({ token }: { token: string }) {
+  const [records, setRecords] = useState<QuarantineRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [confirmation, setConfirmation] = useState<{ record: QuarantineRecord; action: 'restore' | 'purge' } | null>(null)
+  const [actioning, setActioning] = useState<{ quarantineId: string; action: 'restore' | 'purge' } | null>(null)
+
+  const loadRecords = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_BASE}/api/quarantine`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!response.ok) throw new Error(`Brain returned HTTP ${response.status}`)
+      setRecords((await response.json()) as QuarantineRecord[])
+      setError('')
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Unable to load quarantine records')
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
+
+  useEffect(() => {
+    const initialLoad = window.setTimeout(() => void loadRecords(), 0)
+    const poll = window.setInterval(() => void loadRecords(), 10_000)
+    return () => {
+      window.clearTimeout(initialLoad)
+      window.clearInterval(poll)
+    }
+  }, [loadRecords])
+
+  async function submitAction() {
+    if (!confirmation) return
+    const { record, action } = confirmation
+    setActioning({ quarantineId: record.quarantine_id, action })
+    setNotice('')
+    try {
+      const response = await fetch(`${API_BASE}/api/quarantine/${record.quarantine_id}/${action}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({}),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.detail || `Brain returned HTTP ${response.status}`)
+      setConfirmation(null)
+      setNotice(
+        action === 'restore'
+          ? `Restore request queued for ${record.file_name}.`
+          : `Permanent purge request queued for ${record.file_name}.`,
+      )
+      await loadRecords()
+    } catch (actionError) {
+      setNotice(actionError instanceof Error ? actionError.message : 'Unable to queue quarantine action')
+    } finally {
+      setActioning(null)
+    }
+  }
+
+  return <>
+    {notice && <div className="notice-bar" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss notice">×</button></div>}
+    {error && <div className="error-bar" role="alert"><AlertTriangle size={15} /><span>Quarantine vault unavailable: {error}</span></div>}
+    <section className="events-panel quarantine-panel">
+      <div className="panel-header">
+        <div className="panel-title"><span className="panel-index">04</span><h2>Quarantined artifacts</h2><span className="result-count">{records.length} RECORDS</span></div>
+        <button className="icon-button" onClick={() => void loadRecords()} title="Refresh quarantine records" aria-label="Refresh quarantine records"><RefreshCw size={15} /></button>
+      </div>
+      <div className="table-scroll">
+        <table className="quarantine-table">
+          <thead><tr><th>ORIGINAL FILE / PATH</th><th>HOSTNAME</th><th>SHA-256</th><th>ISOLATED AT</th><th>STATUS</th><th>ACTIONS</th></tr></thead>
+          <tbody>
+            {loading
+              ? <tr><td colSpan={6} className="table-message"><LoaderCircle className="spin" size={17} /> Loading quarantine vault</td></tr>
+              : records.length === 0
+                ? <tr><td colSpan={6} className="table-message"><Archive size={17} /> No quarantine records</td></tr>
+                : records.map((record) => (
+                  <Fragment key={record.quarantine_id}>
+                    <tr>
+                      <td className="quarantine-file-cell">
+                        <button className="quarantine-audit-toggle" onClick={() => setExpandedId(expandedId === record.quarantine_id ? null : record.quarantine_id)} aria-expanded={expandedId === record.quarantine_id}>
+                          <ChevronRight size={13} />
+                          <span><strong>{record.file_name}</strong><small title={record.original_path}>{record.original_path}</small></span>
+                        </button>
+                      </td>
+                      <td className="fleet-hostname">{record.hostname || record.agent_id || 'Unknown'}</td>
+                      <td className="hash-cell" title={record.sha256}>{record.sha256 || 'Not reported'}</td>
+                      <td className="time-cell">{record.isolated_at || 'Awaiting isolation'}</td>
+                      <td><QuarantineStatus status={record.status} /></td>
+                      <td className="quarantine-actions">
+                        {record.status === 'isolated'
+                          ? <>
+                            <button className="quarantine-restore-button" disabled={actioning?.quarantineId === record.quarantine_id} onClick={() => setConfirmation({ record, action: 'restore' })}><RotateCcw size={12} /> RESTORE</button>
+                            <button className="quarantine-purge-button" disabled={actioning?.quarantineId === record.quarantine_id} onClick={() => setConfirmation({ record, action: 'purge' })}><Trash2 size={12} /> PURGE</button>
+                          </>
+                          : <span className="quarantine-no-action">NO ACTION</span>}
+                      </td>
+                    </tr>
+                    {expandedId === record.quarantine_id && <tr className="quarantine-audit-row"><td colSpan={6}>
+                      <div className="quarantine-audit">
+                        <h3>Audit history <span>{record.audit_history.length} ENTRIES</span></h3>
+                        {record.audit_history.length
+                          ? <ol>{record.audit_history.map((entry) => (
+                            <li key={entry.id}>
+                              <span className="audit-marker" />
+                              <div><strong>{entry.action.replace(/_/g, ' ')}</strong><small>{entry.actor.toUpperCase()} · {entry.timestamp}</small>
+                                {entry.details && <code>{JSON.stringify(entry.details)}</code>}
+                              </div>
+                            </li>
+                          ))}</ol>
+                          : <p>No audit entries recorded.</p>}
+                      </div>
+                    </td></tr>}
+                  </Fragment>
+                ))}
+          </tbody>
+        </table>
+      </div>
+      <footer className="table-footer"><div><span className="footer-live-dot" /> AUTO-REFRESH <span className="footer-separator">/</span> 10 SEC</div><div>ISOLATED FILES ARE ENCRYPTED AT REST <span className="footer-separator">/</span> ANALYST ACTION REQUIRED</div></footer>
+    </section>
+    {confirmation && <QuarantineActionModal
+      record={confirmation.record}
+      action={confirmation.action}
+      busy={actioning?.quarantineId === confirmation.record.quarantine_id}
+      onCancel={() => setConfirmation(null)}
+      onConfirm={() => void submitAction()}
+    />}
+  </>
+}
+
+function QuarantineStatus({ status }: { status: string }) {
+  return <span className={`quarantine-status quarantine-status-${status}`}>
+    {status.replace(/_/g, ' ')}
+  </span>
+}
+
+function QuarantineActionModal({
+  record,
+  action,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  record: QuarantineRecord
+  action: 'restore' | 'purge'
+  busy: boolean
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const restoring = action === 'restore'
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onCancel() }}>
+    <section className="quarantine-modal" role="dialog" aria-modal="true" aria-labelledby="quarantine-action-title">
+      <header className="modal-header">
+        <span className={`modal-icon ${restoring ? 'quarantine-restore-icon' : 'quarantine-purge-icon'}`}>{restoring ? <RotateCcw size={17} /> : <Trash2 size={17} />}</span>
+        <div><span className="modal-kicker">QUARANTINE VAULT</span><h2 id="quarantine-action-title">{restoring ? 'Restore file' : 'Purge permanently'}</h2></div>
+        <button className="modal-close" onClick={onCancel} disabled={busy} aria-label="Close dialog"><X size={17} /></button>
+      </header>
+      <div className="modal-content">
+        <p>{restoring
+          ? 'The encrypted artifact will be decrypted and written back to its original path. This restores the binary to the endpoint filesystem.'
+          : 'This permanently deletes the encrypted artifact and its metadata from the endpoint vault. This action cannot be undone.'}</p>
+        <div className="modal-target"><span>FILE</span><strong>{record.file_name}</strong><code>{record.original_path}</code></div>
+      </div>
+      <footer className="modal-actions">
+        <button className="modal-cancel" onClick={onCancel} disabled={busy}>CANCEL</button>
+        <button className={restoring ? 'quarantine-confirm-restore' : 'quarantine-confirm-purge'} onClick={onConfirm} disabled={busy}>
+          {busy ? <LoaderCircle size={14} className="spin" /> : restoring ? <RotateCcw size={14} /> : <Trash2 size={14} />}
+          <span>{busy ? 'QUEUEING' : restoring ? 'QUEUE RESTORE' : 'QUEUE PURGE'}</span>
+        </button>
+      </footer>
+    </section>
+  </div>
 }
 
 function ResponseHistoryPanel({ token }: { token: string }) {
@@ -487,7 +998,50 @@ function ResponseHistoryPanel({ token }: { token: string }) {
   )
 }
 
-function EventDetails({ event }: { event: EventRecord }) {
+function EventDetails({ event, token, onEnrich, enriching }: { event: EventRecord; token: string; onEnrich: () => void; enriching: boolean }) {
+  const [ecsPayload, setEcsPayload] = useState<Record<string, unknown> | null>(null)
+  const [showEcs, setShowEcs] = useState(false)
+  const [ecsLoading, setEcsLoading] = useState(false)
+  const [ecsError, setEcsError] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  async function toggleEcsPayload() {
+    if (showEcs) {
+      setShowEcs(false)
+      return
+    }
+    if (ecsPayload) {
+      setShowEcs(true)
+      return
+    }
+    setEcsLoading(true)
+    setEcsError('')
+    try {
+      const response = await fetch(`${API_BASE}/api/detections/${event.id}/ecs`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      const body = await response.json()
+      if (!response.ok) throw new Error(body.detail || `Brain returned HTTP ${response.status}`)
+      setEcsPayload(body as Record<string, unknown>)
+      setShowEcs(true)
+    } catch (loadError) {
+      setEcsError(loadError instanceof Error ? loadError.message : 'Unable to load ECS payload')
+    } finally {
+      setEcsLoading(false)
+    }
+  }
+
+  async function copyEcsPayload() {
+    if (!ecsPayload) return
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(ecsPayload, null, 2))
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      setEcsError('Clipboard access is unavailable in this browser context.')
+    }
+  }
+
   return <div className="event-details" onClick={(clickEvent) => clickEvent.stopPropagation()}>
     <section className="detail-section endpoint-section">
       <div className="detail-section-heading"><UserRound size={14} /><h3>Endpoint and file</h3><span>OBSERVED ENTITY</span></div>
@@ -496,10 +1050,65 @@ function EventDetails({ event }: { event: EventRecord }) {
         <DetailField label="USER" value={event.username || 'Not reported'} />
         <DetailField label="FILE TYPE" value={event.filetype || 'Unknown'} />
         <DetailField label="OBSERVED AT" value={event.datecreated || 'Unknown'} />
-        <div className="detail-field detail-field-wide"><dt>MITRE ATT&amp;CK</dt><dd><MitreBadge mitreId={event.mitre_id} tactics={event.mitre_tactics} />{event.mitre_tactics && <span className="mitre-tactic">TACTIC: {event.mitre_tactics}</span>}</dd></div>
+        <div className="detail-field detail-field-wide">
+          <dt>MITRE ATT&amp;CK</dt>
+          <dd className="mitre-detail">
+            <div className="mitre-detail-heading">
+              <span className={`mitre-source mitre-source-${event.mitre_context.source}`}>
+                {event.mitre_context.source === 'virustotal_sandbox' ? 'VT Sandbox Behavior' : 'Local Heuristic'}
+              </span>
+              <button className="mitre-enrich-button" onClick={onEnrich} disabled={enriching}>
+                {enriching ? <LoaderCircle size={12} className="spin" /> : <RefreshCw size={12} />}
+                {enriching ? 'ENRICHING' : 'ENRICH MITRE'}
+              </button>
+            </div>
+            <MitreBadges context={event.mitre_context} />
+          </dd>
+        </div>
         <DetailField label="FILE PATH" value={event.filepath || 'Not available'} mono wide />
         <DetailField label="SHA-256" value={event.filehash || 'Not available'} mono wide />
       </dl>
+    </section>
+    {event.rule_matches?.length > 0 && <section className="detail-section rule-match-section">
+      <div className="detail-section-heading"><FileCode2 size={14} /><h3>Detection rules matched</h3><span>{event.rule_matches.length} RULES</span></div>
+      <div className="matched-rule-list">
+        {event.rule_matches.map((match, index) => (
+          <details className="matched-rule" key={`${match.type}-${match.rule_id || match.rule_name || match.title}-${index}`}>
+            <summary>
+              <span className={`rule-type-badge rule-type-${match.type.toLowerCase()}`}>{match.type}</span>
+              <strong>{match.title || match.rule_name || match.rule_id}</strong>
+              <span className={`rule-severity rule-severity-${match.severity.toLowerCase()}`}>{match.severity}</span>
+              <ChevronDown size={13} />
+            </summary>
+            <div className="matched-rule-evidence">
+              {match.description && <p>{match.description}</p>}
+              {match.matched_strings?.map((evidence, evidenceIndex) => (
+                <div className="rule-evidence-row" key={`${evidence.identifier}-${evidence.offset}-${evidenceIndex}`}>
+                  <span>{evidence.identifier} <b>@ {evidence.offset}</b></span><code>{evidence.matched_data || '[non-text bytes]'}</code>
+                </div>
+              ))}
+              {match.matched_fields?.map((evidence, evidenceIndex) => (
+                <div className="rule-evidence-row" key={`${evidence.field}-${evidenceIndex}`}>
+                  <span>{evidence.field} <b>{evidence.modifier}</b> {JSON.stringify(evidence.expected)}</span>
+                  <code>{JSON.stringify(evidence.actual_value)}</code>
+                </div>
+              ))}
+            </div>
+          </details>
+        ))}
+      </div>
+    </section>}
+    <section className="detail-section ecs-section">
+      <div className="detail-section-heading"><Radio size={14} /><h3>SIEM / ECS document</h3><span>ELASTIC COMMON SCHEMA 8.11.0</span></div>
+      <div className="ecs-toolbar">
+        <button className="ecs-toggle" onClick={() => void toggleEcsPayload()} disabled={ecsLoading}>
+          {ecsLoading ? <LoaderCircle size={12} className="spin" /> : <Radio size={12} />}
+          {ecsLoading ? 'LOADING ECS' : showEcs ? 'HIDE ECS JSON' : 'VIEW SIEM PAYLOAD'}
+        </button>
+        {showEcs && <button className="ecs-copy" onClick={() => void copyEcsPayload()}><Copy size={12} />{copied ? 'COPIED' : 'COPY JSON'}</button>}
+      </div>
+      {ecsError && <p className="ecs-error" role="alert">{ecsError}</p>}
+      {showEcs && ecsPayload && <pre className="ecs-document"><code>{JSON.stringify(ecsPayload, null, 2)}</code></pre>}
     </section>
     <section className="detail-section cti-section">
       <div className="detail-section-heading"><ShieldCheck size={14} /><h3>Threat intelligence</h3><span>STORED PROVIDER CHECKS</span></div>
@@ -511,12 +1120,14 @@ function EventDetails({ event }: { event: EventRecord }) {
   </div>
 }
 
-function MitreBadge({ mitreId, tactics }: { mitreId: string | null; tactics: string | null }) {
-  if (!mitreId) return <span className="mitre-unmapped">NOT MAPPED</span>
-
-  const techniqueName = mitreId === 'T1204.002' ? 'User Execution' : tactics || 'ATT&CK'
-  return <span className="mitre-badge" title={`MITRE ATT&CK tactic: ${tactics || 'Not reported'}`}>
-    {mitreId} - {techniqueName}
+function MitreBadges({ context }: { context: MitreContext }) {
+  if (!context.techniques.length) return <span className="mitre-unmapped">NO TECHNIQUES MAPPED</span>
+  return <span className="mitre-badges">
+    {context.techniques.map((technique) => (
+      <span className="mitre-badge" key={technique.id} title={technique.description || technique.name}>
+        {technique.tactic} • {technique.id} - {technique.name}
+      </span>
+    ))}
   </span>
 }
 
@@ -638,10 +1249,18 @@ function VerdictBadge({ verdict }: { verdict: string }) {
 }
 
 function ResponseStatus({ status }: { status: string }) {
-  const completed = status === 'completed'
-  return <span className={`response-status ${completed ? 'response-completed' : 'response-pending'}`}>
-    {completed ? <Check size={12} /> : <Clock3 size={12} />}
-    {completed ? 'REMOVED' : 'QUEUED'}
+  const completedStatuses: Record<string, string> = {
+    completed: 'REMOVED',
+    isolated: 'ISOLATED',
+    restored: 'RESTORED',
+    purged: 'PURGED',
+  }
+  const label = completedStatuses[status] || (status === 'failed' ? 'FAILED' : 'QUEUED')
+  const completed = status in completedStatuses
+  const failed = status === 'failed'
+  return <span className={`response-status ${failed ? 'response-failed' : completed ? 'response-completed' : 'response-pending'}`}>
+    {failed ? <AlertTriangle size={12} /> : completed ? <Check size={12} /> : <Clock3 size={12} />}
+    {label}
   </span>
 }
 

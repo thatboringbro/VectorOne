@@ -13,6 +13,7 @@ public class Worker : BackgroundService
     private readonly ILogger<Worker> _logger;
     private static readonly HttpClient _httpClient = new HttpClient();
     private const string DefaultApiUrl = "http://127.0.0.1:8000/api/telemetry";
+    public const int MaxContentPreviewBytes = 256 * 1024;
     private static readonly string? DotEnvPath = FindBackendDotEnv();
     private static readonly IReadOnlyDictionary<string, string> DotEnvSettings = LoadDotEnv(DotEnvPath);
     private static readonly string TargetApiUrl = DotEnvSettings.TryGetValue("VECTORONE_API_URL", out var apiUrl)
@@ -21,6 +22,7 @@ public class Worker : BackgroundService
     private static readonly string BrainBaseUrl = new Uri(TargetApiUrl).GetLeftPart(UriPartial.Authority);
     private static readonly string AgentToken = DotEnvSettings.GetValueOrDefault("VECTORONE_AGENT_TOKEN", string.Empty);
     private static readonly string PendingCommandsUrl = $"{BrainBaseUrl}/api/commands/pending";
+    private static readonly string CommandResultsUrl = $"{BrainBaseUrl}/api/commands/result";
     private static readonly string AgentHeartbeatUrl = $"{BrainBaseUrl}/api/agents/heartbeat";
     private static readonly string DeviceName = Environment.MachineName;
     private static readonly string AgentId = LoadOrCreateAgentId();
@@ -42,10 +44,12 @@ public class Worker : BackgroundService
         "target"
     };
     private readonly List<FileSystemWatcher> _watchers = new();
+    private readonly QuarantineService _quarantineService;
 
-    public Worker(ILogger<Worker> logger)
+    public Worker(ILogger<Worker> logger, QuarantineService quarantineService)
     {
         _logger = logger;
+        _quarantineService = quarantineService;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -88,6 +92,12 @@ public class Worker : BackgroundService
                 {
                     if (string.IsNullOrWhiteSpace(e.FullPath))
                     {
+                        return;
+                    }
+
+                    if (FileChangeSuppression.IsSuppressed(e.FullPath))
+                    {
+                        _logger.LogDebug("Suppressing watcher event for restored file: {path}", e.FullPath);
                         return;
                     }
 
@@ -233,6 +243,7 @@ public class Worker : BackgroundService
                 var hashBytes = SHA256.HashData(stream);
                 fileHash = Convert.ToHexString(hashBytes);
             }
+            var contentPreview = await ReadContentPreviewBase64Async(fileInfo.FullName);
 
             var fileData = new
             {
@@ -242,8 +253,10 @@ public class Worker : BackgroundService
                 datecreated = dateCreated,
                 filehash = fileHash,
                 filepath = fileInfo.FullName,
+                file_size = fileInfo.Length,
                 device_name = DeviceName,
-                device_id = DeviceId
+                device_id = DeviceId,
+                content_b64 = contentPreview
             };
 
             var json = JsonSerializer.Serialize(fileData, new JsonSerializerOptions { WriteIndented = true });
@@ -254,6 +267,46 @@ public class Worker : BackgroundService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to get details for {file}", filePath);
+        }
+    }
+
+    public static async Task<string?> ReadContentPreviewBase64Async(string filePath)
+    {
+        try
+        {
+            await using var stream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                bufferSize: 81920,
+                useAsync: true);
+            var expectedLength = (int)Math.Min(stream.Length, MaxContentPreviewBytes);
+            if (expectedLength == 0)
+            {
+                return null;
+            }
+
+            var buffer = new byte[expectedLength];
+            var bytesRead = 0;
+            while (bytesRead < buffer.Length)
+            {
+                var count = await stream.ReadAsync(buffer.AsMemory(bytesRead, buffer.Length - bytesRead));
+                if (count == 0)
+                {
+                    break;
+                }
+                bytesRead += count;
+            }
+            return Convert.ToBase64String(buffer, 0, bytesRead);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 
@@ -358,6 +411,7 @@ public class Worker : BackgroundService
         try
         {
             using var request = CreateAgentRequest(HttpMethod.Get, PendingCommandsUrl);
+            request.Headers.Add("X-Agent-Id", AgentId);
             using var response = await _httpClient.SendAsync(request, stoppingToken);
             response.EnsureSuccessStatusCode();
 
@@ -374,35 +428,70 @@ public class Worker : BackgroundService
                 var commandId = command?["id"]?.GetValue<int>();
                 var filepath = command?["filepath"]?.GetValue<string>();
                 var action = command?["action"]?.GetValue<string>();
-                if (commandId is null || string.IsNullOrWhiteSpace(filepath) || action is not ("delete" or "quarantine"))
+                var quarantineId = command?["quarantine_id"]?.GetValue<string>();
+                if (commandId is null)
                 {
-                    _logger.LogWarning("Ignoring pending command with missing fields or unsupported action.");
+                    _logger.LogWarning("Ignoring pending command without an ID.");
                     continue;
                 }
 
-                if (!IsWithinWatchedDirectories(filepath))
+                var result = new QuarantineActionResult(
+                    "failed",
+                    quarantineId ?? string.Empty,
+                    OriginalPath: filepath,
+                    Details: "The command is missing required fields or has an unsupported action.");
+                if (action is "quarantine" or "restore" or "purge")
                 {
-                    _logger.LogCritical("Rejected delete command {commandId} outside watched directories: {path}", commandId, filepath);
-                    continue;
+                    try
+                    {
+                        if (string.IsNullOrWhiteSpace(quarantineId))
+                        {
+                            throw new InvalidDataException("The command has no quarantine ID.");
+                        }
+
+                        var targetPath = command?["target_path"]?.GetValue<string>();
+                        var expectedSha256 = command?["sha256"]?.GetValue<string>();
+                        if (action == "quarantine")
+                        {
+                            if (string.IsNullOrWhiteSpace(filepath))
+                            {
+                                throw new InvalidDataException("The quarantine command has no source path.");
+                            }
+                            if (!IsWithinWatchedDirectories(filepath))
+                            {
+                                throw new UnauthorizedAccessException(
+                                    $"Rejected quarantine command outside watched directories: {filepath}");
+                            }
+                            result = _quarantineService.IsolateFile(filepath, quarantineId, expectedSha256);
+                        }
+                        else if (action == "restore")
+                        {
+                            result = _quarantineService.RestoreFile(
+                                quarantineId,
+                                string.IsNullOrWhiteSpace(targetPath) ? filepath : targetPath,
+                                expectedSha256);
+                        }
+                        else
+                        {
+                            result = _quarantineService.PurgeFile(quarantineId);
+                        }
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to process {action} command {commandId}.", action, commandId);
+                        result = new QuarantineActionResult(
+                            "failed",
+                            quarantineId ?? string.Empty,
+                            OriginalPath: filepath,
+                            Details: ex.Message);
+                    }
                 }
 
-                try
-                {
-                    File.Delete(filepath);
-                    _logger.LogWarning("Quarantined file from analyst command {commandId}: {path}", commandId, filepath);
-                }
-                catch (IOException ex)
-                {
-                    _logger.LogCritical(ex, "Could not delete file from analyst command {commandId}; it may be locked: {path}", commandId, filepath);
-                    continue;
-                }
-                catch (UnauthorizedAccessException ex)
-                {
-                    _logger.LogCritical(ex, "Access denied while processing analyst delete command {commandId}: {path}", commandId, filepath);
-                    continue;
-                }
-
-                await CompleteCommandAsync(commandId.Value, stoppingToken);
+                await ReportCommandResultAsync(commandId.Value, result, stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -415,16 +504,37 @@ public class Worker : BackgroundService
         }
     }
 
-    private async Task CompleteCommandAsync(int commandId, CancellationToken stoppingToken)
+    private async Task ReportCommandResultAsync(
+        int commandId,
+        QuarantineActionResult result,
+        CancellationToken stoppingToken)
     {
         try
         {
-            using var request = CreateAgentRequest(
-                HttpMethod.Post,
-                $"{BrainBaseUrl}/api/commands/complete/{commandId}");
+            var payload = new
+            {
+                status = result.Status,
+                quarantine_id = result.QuarantineId,
+                vault_path = result.VaultPath,
+                sha256 = result.Sha256,
+                original_path = result.OriginalPath,
+                file_name = result.FileName,
+                file_size = result.FileSize,
+                agent_id = AgentId,
+                hostname = DeviceName,
+                details = result.Details
+            };
+            using var request = CreateAgentRequest(HttpMethod.Post, $"{CommandResultsUrl}/{commandId}");
+            request.Content = new StringContent(
+                JsonSerializer.Serialize(payload),
+                System.Text.Encoding.UTF8,
+                "application/json");
             using var response = await _httpClient.SendAsync(request, stoppingToken);
             response.EnsureSuccessStatusCode();
-            _logger.LogInformation("Completed analyst command {commandId}.", commandId);
+            _logger.LogInformation(
+                "Reported {status} result for analyst command {commandId}.",
+                result.Status,
+                commandId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
         {

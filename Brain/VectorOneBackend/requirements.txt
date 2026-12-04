@@ -2,3 +2,6 @@ fastapi
 pydantic
 uvicorn[standard]
 python-dotenv
+PyYAML
+yara-python
+httpx

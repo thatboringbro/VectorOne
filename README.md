@@ -1,5 +1,6 @@
 # VectorOne
 
+[![Release](https://img.shields.io/badge/release-v1.1.0-blue)](https://github.com/ngwhitehat/VectorOne/releases)
 [![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/UI-React-149ECA?logo=react&logoColor=white)](https://react.dev/)
@@ -18,13 +19,14 @@ Many security labs teach log analysis well, but stop short of showing how endpoi
 
 ## What VectorOne does
 
-- Watches selected high-risk filesystem locations and reports new-file metadata, including SHA-256 hashes.
-- Looks up file hashes with VirusTotal and Abuse.ch MalwareBazaar when credentials are configured, then caches results locally.
-- Registers agents, tracks endpoint heartbeats, and marks agents offline after 180 seconds without a heartbeat.
-- Presents telemetry, fleet status, threat-intelligence results, and response history in a local SOC console.
-- Lets an authenticated analyst queue a response command for an agent to process.
+- Watches selected high-risk filesystem locations and reports new-file metadata, SHA-256 hashes, and a bounded 256 KB content preview for local inspection.
+- Evaluates local YARA payload rules and Sigma telemetry rules, preserving explainable match evidence alongside enriched MITRE ATT&CK tactics and techniques (via VirusTotal sandbox trees and local metadata heuristics).
+- Isolates flagged files non-destructively into an AES-256-GCM encrypted vault on the endpoint, supporting full chain-of-custody audit logs and safe analyst restore or purge workflows.
+- Looks up file hashes with VirusTotal and Abuse.ch MalwareBazaar when credentials are configured, then caches results locally in SQLite.
+- Normalizes alerts and quarantine actions to ECS 8.11.0 and ships telemetry asynchronously to Splunk HEC, HTTP webhooks, or Syslog.
+- Registers agents, tracks endpoint heartbeats (marking agents offline after 180 seconds), and presents fleet health, rule inspection, and response history in a local SOC console.
 
-> **Lab safety:** VectorOne is an educational project, not a hardened production EDR. The current agent executes both `delete` and `quarantine` commands using `File.Delete`; “quarantine” does **not** yet provide isolation or file recovery. Run it only on systems and files you are authorized to monitor, preferably in a disposable VM with test data.
+> **Lab safety:** VectorOne is an educational project, not a hardened production EDR. `quarantine` encrypts the file into a local vault and requires an explicit analyst restore or purge action; purge permanently removes the vault artifact. Run it only on systems and files you are authorized to monitor, preferably in a disposable VM with test data.
 
 ## Architecture
 
@@ -32,20 +34,20 @@ VectorOne is a decoupled, three-tier monorepo. The Brain and Console communicate
 
 | Component | Path | Technology | Responsibility |
 | --- | --- | --- | --- |
-| **Agent** | [`Agent/VectorOne/`](./Agent/VectorOne/) | C# / .NET 8 Worker Service | Cross-platform background worker for Windows and Linux. Watches the current user's Downloads directory, temporary directories, and available startup-related locations; computes SHA-256 for newly created files; sends telemetry and 60-second heartbeats; polls for analyst commands every 10 seconds. |
-| **Brain** | [`Brain/VectorOneBackend/`](./Brain/VectorOneBackend/) | Python / FastAPI / SQLite | Local control plane and REST API. Maintains the agent and analyst registries, event and command data in `vectorone_brain.db`, and cached threat-intelligence results. |
-| **SOC Console** | [`Console/`](./Console/) | React 19 / TypeScript / Vite | Dark-mode analyst interface for detection events, endpoint fleet status, threat details, and response history. Styling is implemented in the project's CSS files; Tailwind is not currently configured. |
+| **Agent** | [`Agent/VectorOne/`](./Agent/VectorOne/) | C# / .NET 8 Worker Service | Cross-platform background worker for Windows and Linux. Watches the current user's Downloads directory, temporary directories, and available startup-related locations; computes SHA-256 and a 256 KB content preview for newly created files; sends telemetry and 60-second heartbeats; polls for analyst commands every 10 seconds; manages AES-256-GCM encrypted quarantine isolation and restore/purge actions. |
+| **Brain** | [`Brain/VectorOneBackend/`](./Brain/VectorOneBackend/) | Python / FastAPI / SQLite | Local control plane and REST API. Maintains agent and analyst registries, event and command data, cached threat intelligence, local YARA/Sigma rules, quarantine audit history, structured JSONL operational logs (`Brain/logs/vectorone.jsonl`), and asynchronous ECS SIEM forwarding. |
+| **SOC Console** | [`Console/`](./Console/) | React 19 / TypeScript / Vite | Dark-mode analyst interface for detection events, explainable rule matches, live rule inspection, quarantine vault management, SIEM delivery status, endpoint fleet status, and response history. Styling is implemented in the project's CSS files; Tailwind is not currently configured. |
 
 The Agent skips common partial-download and temporary files, hidden dotfiles, and selected development/cache directories. Response commands are accepted only for paths under the agent's watched locations. The Console and Brain refresh event, fleet, and history views periodically.
 
 ### Data and response flow
 
-1. The Agent detects a new file in a watched directory and reports its path, metadata, device identity, and SHA-256 hash to the Brain.
-2. The Brain queries configured threat-intelligence providers and stores a per-hash result in SQLite. Cached checks prevent repeating lookups for the same hash.
-3. An authenticated analyst reviews events and fleet health in the Console.
-4. An analyst can queue a response action; the Agent polls for it, checks that the target is in a watched directory, processes it, and acknowledges completion.
+1. The Agent detects a new file in a watched directory and reports its path, metadata, device identity, SHA-256 hash, and bounded 256 KB content preview to the Brain.
+2. The Brain evaluates the file preview against local YARA rules and normalized file metadata against Sigma rules, queries configured threat-intelligence providers, enriches MITRE ATT&CK context, stores results in SQLite, and queues ECS-formatted telemetry for any configured SIEM sink.
+3. An authenticated analyst reviews events, explainable rule evidence, active rule packs, and fleet health in the Console.
+4. An analyst can queue a quarantine, restore, or purge action; the Agent polls for it, verifies target safety, executes encrypted isolation or restoration (with temporary watcher suppression on restore), and logs completion back to the audit trail.
 
-The current MITRE ATT&CK mapping associates malicious and suspicious file observations with **T1204.002**. This is a contextual learning aid, not a full technique-detection engine.
+Rule packs are shipped under [`Brain/rules/`](./Brain/rules/) and can be reloaded, inspected, or tested directly through the authenticated API and Console.
 
 ![VectorOne Detection & Response](/img/vectorone_detection_page.png)
 
@@ -59,6 +61,41 @@ Run `python configure.py` from the repository root to create the local `.env` fi
 
 > Keep `.env.example` as a template with placeholders. The `.env` file is the local, ignored configuration file. Restart the Brain and Agent after changing credentials so both processes reload the file.
 
+## SIEM integration (Splunk HEC, HTTP webhook, and syslog)
+
+The Brain normalizes detection and quarantine telemetry to ECS 8.11.0 and ships it through a bounded asynchronous queue, so sink latency does not block Agent ingestion. By default, only malicious/suspicious detections and completed quarantine actions are forwarded. Delivery counters and recent errors are available in the Console's **SIEM & telemetry** view and the authenticated `/api/siem/status` endpoint.
+
+Configure SIEM settings in `Brain/VectorOneBackend/.env`. For Splunk HEC:
+
+```dotenv
+SIEM_ENABLED=true
+SIEM_TYPE=splunk_hec
+SIEM_ENDPOINT_URL=https://localhost:8088/services/collector/event
+SIEM_AUTH_TOKEN=your-hec-token
+SIEM_INDEX=main
+SIEM_VERIFY_TLS=false
+SIEM_FORWARD_CLEAN_EVENTS=false
+```
+
+- Set `SIEM_VERIFY_TLS=true` for a certificate trusted by the Brain. Disabling verification is intended only for isolated labs using a self-signed Splunk certificate.
+- For a generic HTTP/JSON webhook, set `SIEM_TYPE=http_webhook` and `SIEM_ENDPOINT_URL`; `SIEM_AUTH_TOKEN` is optional and, when provided, is sent as a Bearer token.
+- For syslog, set `SIEM_TYPE=syslog`, `SIEM_SYSLOG_HOST`, and `SIEM_SYSLOG_PORT` (default `514`); `SIEM_SYSLOG_PROTOCOL` accepts `udp` or `tcp`.
+- Set `SIEM_FORWARD_CLEAN_EVENTS=true` to include clean detections and heartbeats as well.
+
+The Console's **Send Test Event** control and authenticated `POST /api/siem/test` endpoint dispatch a synthetic event immediately. Detection details also expose the normalized document through `GET /api/detections/{event_id}/ecs`:
+
+```json
+{
+  "@timestamp": "2026-01-15T12:30:00Z",
+  "ecs": { "version": "8.11.0" },
+  "event": { "kind": "alert", "category": ["file", "malware"], "action": "file-detected", "severity": 73, "risk_score": 90 },
+  "host": { "name": "lab-host", "id": "agent-01" },
+  "file": { "name": "sample.exe", "path": "C:\\Users\\student\\Downloads\\sample.exe", "hash": { "sha256": "..." } },
+  "threat": { "technique": { "id": ["T1059"], "name": ["Command and Scripting Interpreter"] }, "tactic": { "name": ["Execution"] } },
+  "vectorone": { "event_id": 42, "verdict": "malicious", "vt_stats": {}, "quarantine_id": null, "rule_matches": [] }
+}
+```
+
 ## Quick start
 
 ### Prerequisites
@@ -66,10 +103,10 @@ Run `python configure.py` from the repository root to create the local `.env` fi
 - Python 3.10 or newer
 - [Node.js LTS](https://nodejs.org/) (includes npm; ensure **Add to PATH** is checked during installation)
 - .NET 8 SDK (v8.0.428)
-		- Windows: [Download the x64 installer](https://builds.dotnet.microsoft.com/dotnet/Sdk/8.0.428/dotnet-sdk-8.0.428-win-x64.exe)
-		- Linux / macOS: use the official [Microsoft .NET Install Scripts](https://dotnet.microsoft.com/en-us/download/dotnet/scripts):
+  - Windows: [Download the x64 installer](https://builds.dotnet.microsoft.com/dotnet/Sdk/8.0.428/dotnet-sdk-8.0.428-win-x64.exe)
+  - Linux / macOS: use the official [Microsoft .NET Install Scripts](https://dotnet.microsoft.com/en-us/download/dotnet/scripts):
 ```bash
-curl -sSL https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh | bash -s -- --channel 8.0
+curl -sSL [https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh](https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh) | bash -s -- --channel 8.0
 ```
 - Optional: API credentials for VirusTotal and Abuse.ch MalwareBazaar
 - For safely testing response actions: a disposable VM or test machine with nonessential sample files
@@ -133,25 +170,23 @@ VectorOne favors transparent, reproducible collection over complex AI/ML scoring
 
 ### A simple, observable control plane
 
-The Brain is local-first. SQLite keeps event, endpoint, analyst-session, command, and threat-intelligence data in a single file, making the system easier to run and inspect without provisioning a cloud database.
+The Brain is local-first. SQLite keeps event, endpoint, analyst-session, command, quarantine audit, and threat-intelligence data in a single file, making the system easier to run and inspect without provisioning a cloud database.
 
 ### Rate-conscious threat intelligence
 
-Hash lookups are made against VirusTotal and MalwareBazaar when their API keys are configured. Results are cached by file hash in the local database, limiting repeat provider calls and making free-tier API usage more practical.
+Hash lookups are made against VirusTotal and MalwareBazaar when their API keys are configured. Results and sandbox MITRE context are cached by file hash in the local database, limiting repeat provider calls and making free-tier API usage more practical.
 
 ### Clear fleet liveness
 
 Agents send heartbeats every 60 seconds. The Brain and Console use a 180-second timeout to classify a registered agent as offline, giving the UI a clear and understandable liveness rule.
 
-## Roadmap: v1.1+
+## Roadmap: v1.2+
 
-These are planned directions for community contributions, not all shipped features:
+Planned directions for future releases and community contributions:
 
-- Expand MITRE ATT&CK coverage and add richer technique/tactic context beyond the current T1204.002 mapping.
-- Implement true encrypted file isolation, with explicit restore workflows and audit history; replace the current destructive “quarantine” behavior.
-- Add YARA and Sigma detection-rule parsing and explainable rule matches.
-- Add logging and support telemetry shipment to SIEM.
-- Add more provider integrations and configurable cache-expiration policies.
+- Pluggable multi-provider threat intelligence consensus (e.g., AlienVault OTX, custom offline IOC lists) and verdict-aware cache TTL expiration policies.
+- Native process-creation and parent-child telemetry collection in the C# Agent.
+- Containerized deployment (`docker-compose`) for one-command Brain + Console evaluation.
 
 ## Contributing
 
@@ -161,6 +196,6 @@ Contributions that improve portability, detection transparency, safe response wo
 
 You can also reach me via the following social media pages:
 
-[X (formerly Twitter)](https://x.com/thatboringbro)
+[X (formerly Twitter)](https://x.com/ngwhitehat)
 
 [LinkedIn](https://www.linkedin.com/in/gbolahan-joel-adeoye-0551bb2a1/)
