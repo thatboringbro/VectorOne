@@ -127,7 +127,8 @@ public sealed class QuarantineService : IDisposable
                 output.Flush(flushToDisk: true);
             }
             RestrictFilePermissions(temporaryCiphertextPath);
-            File.Move(temporaryCiphertextPath, ciphertextPath);
+            // An interrupted attempt may have left a copy; the source still exists, so replace it.
+            File.Move(temporaryCiphertextPath, ciphertextPath, overwrite: true);
         }
         finally
         {
@@ -466,7 +467,7 @@ public sealed class QuarantineService : IDisposable
                 output.Flush(flushToDisk: true);
             }
             RestrictFilePermissions(temporaryPath);
-            File.Move(temporaryPath, metadataPath);
+            File.Move(temporaryPath, metadataPath, overwrite: true);
         }
         finally
         {

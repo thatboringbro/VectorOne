@@ -5,28 +5,17 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+using VectorOne.Processes;
+using VectorOne.Response;
 
 namespace VectorOne;
 
 public class Worker : BackgroundService
 {
     private readonly ILogger<Worker> _logger;
-    private static readonly HttpClient _httpClient = new HttpClient();
-    private const string DefaultApiUrl = "http://127.0.0.1:8000/api/telemetry";
     public const int MaxContentPreviewBytes = 256 * 1024;
-    private static readonly string? DotEnvPath = FindBackendDotEnv();
-    private static readonly IReadOnlyDictionary<string, string> DotEnvSettings = LoadDotEnv(DotEnvPath);
-    private static readonly string TargetApiUrl = DotEnvSettings.TryGetValue("VECTORONE_API_URL", out var apiUrl)
-        ? apiUrl
-        : DefaultApiUrl;
-    private static readonly string BrainBaseUrl = new Uri(TargetApiUrl).GetLeftPart(UriPartial.Authority);
-    private static readonly string AgentToken = DotEnvSettings.GetValueOrDefault("VECTORONE_AGENT_TOKEN", string.Empty);
-    private static readonly string PendingCommandsUrl = $"{BrainBaseUrl}/api/commands/pending";
-    private static readonly string CommandResultsUrl = $"{BrainBaseUrl}/api/commands/result";
-    private static readonly string AgentHeartbeatUrl = $"{BrainBaseUrl}/api/agents/heartbeat";
-    private static readonly string DeviceName = Environment.MachineName;
-    private static readonly string AgentId = LoadOrCreateAgentId();
-    private static readonly string DeviceId = AgentId;
     private static readonly HashSet<string> ExcludedDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
         ".git",
@@ -45,29 +34,42 @@ public class Worker : BackgroundService
     };
     private readonly List<FileSystemWatcher> _watchers = new();
     private readonly QuarantineService _quarantineService;
+    private readonly ProcessMonitor _processMonitor;
+    private readonly HostIsolationService _hostIsolation;
+    private readonly ConcurrentDictionary<string, byte> _filesInProgress = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _hashing = new(4);
+    private readonly Channel<string> _telemetry = Channel.CreateBounded<string>(
+        new BoundedChannelOptions(500) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
 
-    public Worker(ILogger<Worker> logger, QuarantineService quarantineService)
+    public Worker(
+        ILogger<Worker> logger,
+        QuarantineService quarantineService,
+        ProcessMonitor processMonitor,
+        HostIsolationService hostIsolation)
     {
         _logger = logger;
         _quarantineService = quarantineService;
+        _processMonitor = processMonitor;
+        _hostIsolation = hostIsolation;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (string.IsNullOrWhiteSpace(AgentToken))
+        if (string.IsNullOrWhiteSpace(AgentConfig.AgentToken))
         {
             throw new InvalidOperationException(
-                $"VECTORONE_AGENT_TOKEN is missing from the shared Brain .env file ({DotEnvPath ?? "file not found"}).");
+                $"VECTORONE_AGENT_TOKEN is missing from the shared Brain .env file ({AgentConfig.DotEnvPath ?? "file not found"}).");
         }
 
         var commandPollingTask = PollCommandsAsync(stoppingToken);
         var endpointHeartbeatTask = SendEndpointHeartbeatsAsync(stoppingToken);
+        var telemetryTask = SendTelemetryAsync(stoppingToken);
         var watchPaths = GetWatchDirectories();
 
         if (watchPaths.Count == 0)
         {
             _logger.LogWarning("No valid watch directories were found for this user profile. VectorOne will stay idle.");
-            await Task.WhenAll(commandPollingTask, endpointHeartbeatTask);
+            await Task.WhenAll(commandPollingTask, endpointHeartbeatTask, telemetryTask);
             return;
         }
 
@@ -88,27 +90,22 @@ public class Worker : BackgroundService
                     IncludeSubdirectories = false
                 };
 
-                watcher.Created += (_, e) =>
+                watcher.InternalBufferSize = 64 * 1024;
+                watcher.Created += (_, e) => OnFileAppeared(e.FullPath, stoppingToken);
+                // Browsers download to a temporary name and rename it when the download completes.
+                watcher.Renamed += (_, e) => OnFileAppeared(e.FullPath, stoppingToken);
+                watcher.Error += (_, e) =>
                 {
-                    if (string.IsNullOrWhiteSpace(e.FullPath))
+                    _logger.LogError(e.GetException(), "Watcher for {path} lost events; restarting it.", watchPath);
+                    try
                     {
-                        return;
+                        watcher.EnableRaisingEvents = false;
+                        watcher.EnableRaisingEvents = true;
                     }
-
-                    if (FileChangeSuppression.IsSuppressed(e.FullPath))
+                    catch (Exception ex)
                     {
-                        _logger.LogDebug("Suppressing watcher event for restored file: {path}", e.FullPath);
-                        return;
+                        _logger.LogError(ex, "Watcher for {path} could not be restarted.", watchPath);
                     }
-
-                    if (IsExcludedFile(e.FullPath))
-                    {
-                        _logger.LogDebug("Skipping excluded file from telemetry: {path}", e.FullPath);
-                        return;
-                    }
-
-                    _logger.LogWarning("VectorOne ALERT: New file created -> {path}", e.FullPath);
-                    _ = GetDetailsAsync(e.FullPath);
                 };
 
                 watcher.EnableRaisingEvents = true;
@@ -121,7 +118,7 @@ public class Worker : BackgroundService
             }
         }
 
-        await Task.WhenAll(commandPollingTask, endpointHeartbeatTask);
+        await Task.WhenAll(commandPollingTask, endpointHeartbeatTask, telemetryTask);
     }
 
     public static IReadOnlyList<string> GetWatchDirectories()
@@ -226,48 +223,119 @@ public class Worker : BackgroundService
             .Any(ExcludedDirectoryNames.Contains);
     }
 
-    private async Task GetDetailsAsync(string filePath)
+    private void OnFileAppeared(string path, CancellationToken stoppingToken)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+        if (FileChangeSuppression.IsSuppressed(path))
+        {
+            _logger.LogDebug("Suppressing watcher event for restored file: {path}", path);
+            return;
+        }
+        if (IsExcludedFile(path))
+        {
+            _logger.LogDebug("Skipping excluded file from telemetry: {path}", path);
+            return;
+        }
+        // Create and rename can both fire for one file.
+        if (_filesInProgress.TryAdd(path, 0))
+        {
+            _ = InspectFileAsync(path, stoppingToken);
+        }
+    }
+
+    private async Task InspectFileAsync(string filePath, CancellationToken stoppingToken)
     {
         try
         {
-            var fileInfo = new FileInfo(filePath);
-            var fileName = fileInfo.Name;
-            var fileExtension = fileInfo.Extension;
-            var dateCreated = fileInfo.CreationTime.ToString("yyyy-MM-dd HH:mm:ss");
-            var userName = Environment.UserName;
-
-            string fileHash;
-
-            using (var stream = File.OpenRead(filePath))
+            if (!await WaitUntilCompleteAsync(filePath, TimeSpan.FromMinutes(2), stoppingToken))
             {
-                var hashBytes = SHA256.HashData(stream);
-                fileHash = Convert.ToHexString(hashBytes);
+                _logger.LogDebug("Skipping {path}: it is a directory or was removed.", filePath);
+                return;
             }
-            var contentPreview = await ReadContentPreviewBase64Async(fileInfo.FullName);
 
-            var fileData = new
+            await _hashing.WaitAsync(stoppingToken);
+            try
             {
-                filename = fileName,
-                username = userName,
-                filetype = fileExtension,
-                datecreated = dateCreated,
-                filehash = fileHash,
-                filepath = fileInfo.FullName,
-                file_size = fileInfo.Length,
-                device_name = DeviceName,
-                device_id = DeviceId,
-                content_b64 = contentPreview
-            };
-
-            var json = JsonSerializer.Serialize(fileData, new JsonSerializerOptions { WriteIndented = true });
-            _logger.LogInformation("File details extracted:\n{details}", json);
-
-            await PostTelemetryAsync(json);
+                var fileInfo = new FileInfo(filePath);
+                string fileHash;
+                await using (var stream = new FileStream(
+                    filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    fileHash = Convert.ToHexString(await SHA256.HashDataAsync(stream, stoppingToken));
+                }
+                var json = JsonSerializer.Serialize(new
+                {
+                    filename = fileInfo.Name,
+                    username = Environment.UserName,
+                    filetype = fileInfo.Extension,
+                    datecreated = fileInfo.CreationTimeUtc.ToString("o"),
+                    observed_at = DateTime.UtcNow.ToString("o"),
+                    filehash = fileHash,
+                    filepath = fileInfo.FullName,
+                    file_size = fileInfo.Length,
+                    device_name = AgentConfig.DeviceName,
+                    device_id = AgentConfig.AgentId,
+                    content_b64 = await ReadContentPreviewBase64Async(fileInfo.FullName)
+                });
+                // The payload contains file content, so only its metadata is logged.
+                _logger.LogWarning("New file: {path} ({size} bytes, SHA-256 {hash})", fileInfo.FullName, fileInfo.Length, fileHash);
+                _telemetry.Writer.TryWrite(json);
+            }
+            finally
+            {
+                _hashing.Release();
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Expected during service shutdown.
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to get details for {file}", filePath);
+            _logger.LogError(ex, "Failed to inspect {file}", filePath);
         }
+        finally
+        {
+            _filesInProgress.TryRemove(filePath, out _);
+        }
+    }
+
+    /// <summary>Waits for a file to stop changing and become readable.</summary>
+    public static async Task<bool> WaitUntilCompleteAsync(string path, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        (long, DateTime)? previous = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                var file = new FileInfo(path);
+                if (!file.Exists)
+                {
+                    return false;
+                }
+                // Windows writers usually deny sharing, so this open fails until they finish.
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                {
+                }
+                var current = (file.Length, file.LastWriteTimeUtc);
+                if (previous == current)
+                {
+                    return true;
+                }
+                previous = current;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                previous = null;
+            }
+            await Task.Delay(500, cancellationToken);
+        }
+        // Still being written after the timeout: inspect what is there rather than miss it.
+        return File.Exists(path);
     }
 
     public static async Task<string?> ReadContentPreviewBase64Async(string filePath)
@@ -310,30 +378,44 @@ public class Worker : BackgroundService
         }
     }
 
-    private async Task PostTelemetryAsync(string jsonPayload)
+    /// <summary>Delivers file events in order, retrying while the Brain is unavailable.</summary>
+    private async Task SendTelemetryAsync(CancellationToken stoppingToken)
     {
         try
         {
-            using var content = new StringContent(jsonPayload, System.Text.Encoding.UTF8, "application/json");
-            _logger.LogInformation("Sending telemetry for analysis...");
-
-            using var request = CreateAgentRequest(HttpMethod.Post, TargetApiUrl);
-            request.Content = content;
-            using var response = await _httpClient.SendAsync(request);
-            var responseBody = await response.Content.ReadAsStringAsync();
-
-            if (response.IsSuccessStatusCode)
+            await foreach (var json in _telemetry.Reader.ReadAllAsync(stoppingToken))
             {
-                _logger.LogInformation("Telemetry sent! Verdict: {responseBody}", responseBody);
-            }
-            else
-            {
-                _logger.LogWarning("Telemetry request failed with status {statusCode}. Response: {responseBody}", response.StatusCode, responseBody);
+                var delay = TimeSpan.FromSeconds(1);
+                while (true)
+                {
+                    string problem;
+                    try
+                    {
+                        var status = (int)await BrainClient.PostAsync(AgentConfig.TelemetryUrl, json, stoppingToken);
+                        if (status < 400)
+                        {
+                            break;
+                        }
+                        if (status is 400 or 413 or 422)
+                        {
+                            _logger.LogError("The Brain rejected a file event with HTTP {status}.", status);
+                            break;
+                        }
+                        problem = $"HTTP {status}";
+                    }
+                    catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                    {
+                        problem = ex.Message;
+                    }
+                    _logger.LogWarning("File event not delivered ({problem}); retrying in {seconds} seconds.", problem, delay.TotalSeconds);
+                    await Task.Delay(delay, stoppingToken);
+                    delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 30));
+                }
             }
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            _logger.LogError(ex, "Connection failed while sending telemetry.");
+            // Expected during service shutdown.
         }
     }
 
@@ -365,20 +447,23 @@ public class Worker : BackgroundService
                 {
                     var heartbeat = new
                     {
-                        agent_id = AgentId,
-                        hostname = DeviceName,
+                        agent_id = AgentConfig.AgentId,
+                        hostname = AgentConfig.DeviceName,
                         ip_address = GetLocalIpAddress(),
-                        os_version = RuntimeInformation.OSDescription
+                        os_version = RuntimeInformation.OSDescription,
+                        elevated = Environment.IsPrivilegedProcess,
+                        isolated = _hostIsolation.IsIsolated(),
+                        process_monitoring = _processMonitor.Mode
                     };
-                    using var request = CreateAgentRequest(HttpMethod.Post, AgentHeartbeatUrl);
+                    using var request = BrainClient.CreateRequest(HttpMethod.Post, "/api/agents/heartbeat");
                     request.Content = new StringContent(
                         JsonSerializer.Serialize(heartbeat),
                         System.Text.Encoding.UTF8,
                         "application/json");
-                    using var response = await _httpClient.SendAsync(request, stoppingToken);
+                    using var response = await BrainClient.SendAsync(request, stoppingToken);
                     if (response.IsSuccessStatusCode)
                     {
-                        _logger.LogInformation("Endpoint inventory heartbeat registered for {deviceName}.", DeviceName);
+                        _logger.LogInformation("Endpoint inventory heartbeat registered for {deviceName}.", AgentConfig.DeviceName);
                     }
                     else
                     {
@@ -410,9 +495,8 @@ public class Worker : BackgroundService
     {
         try
         {
-            using var request = CreateAgentRequest(HttpMethod.Get, PendingCommandsUrl);
-            request.Headers.Add("X-Agent-Id", AgentId);
-            using var response = await _httpClient.SendAsync(request, stoppingToken);
+            using var request = BrainClient.CreateRequest(HttpMethod.Get, "/api/commands/pending");
+            using var response = await BrainClient.SendAsync(request, stoppingToken);
             response.EnsureSuccessStatusCode();
 
             var responseBody = await response.Content.ReadAsStringAsync(stoppingToken);
@@ -466,9 +550,15 @@ public class Worker : BackgroundService
                         }
                         else if (action == "restore")
                         {
+                            var restorePath = string.IsNullOrWhiteSpace(targetPath) ? filepath : targetPath;
+                            if (string.IsNullOrWhiteSpace(restorePath) || !IsWithinWatchedDirectories(restorePath))
+                            {
+                                throw new UnauthorizedAccessException(
+                                    $"Rejected restore command outside watched directories: {restorePath}");
+                            }
                             result = _quarantineService.RestoreFile(
                                 quarantineId,
-                                string.IsNullOrWhiteSpace(targetPath) ? filepath : targetPath,
+                                restorePath,
                                 expectedSha256);
                         }
                         else
@@ -491,6 +581,11 @@ public class Worker : BackgroundService
                     }
                 }
 
+                else if (await RunLiveResponseAsync(action, command!, stoppingToken) is { } outcome)
+                {
+                    result = new QuarantineActionResult(outcome.Status, string.Empty, Details: outcome.Details);
+                }
+
                 await ReportCommandResultAsync(commandId.Value, result, stoppingToken);
             }
         }
@@ -501,6 +596,49 @@ public class Worker : BackgroundService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to poll or process pending Brain commands.");
+        }
+    }
+
+    private async Task<ResponseResult?> RunLiveResponseAsync(string? action, JsonNode command, CancellationToken stoppingToken)
+    {
+        try
+        {
+            switch (action)
+            {
+                case "kill_process":
+                    var guid = command["process_guid"]?.GetValue<string>() ?? string.Empty;
+                    var parameters = JsonNode.Parse(command["parameters"]?.GetValue<string>() ?? "{}");
+                    return ProcessTerminator.Terminate(
+                        _processMonitor.Find(guid),
+                        parameters?["include_children"]?.GetValue<bool>() ?? false);
+                case "isolate_host":
+                    return await _hostIsolation.IsolateAsync(AgentConfig.BrainUrl, () => CanReachBrainAsync(stoppingToken));
+                case "release_host":
+                    return _hostIsolation.Release();
+                default:
+                    return null;
+            }
+        }
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Response action {action} failed.", action);
+            return new ResponseResult("failed", ex.Message);
+        }
+    }
+
+    private static async Task<bool> CanReachBrainAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            using var request = BrainClient.CreateRequest(HttpMethod.Get, "/api/commands/pending");
+            using var response = await BrainClient.SendAsync(request, timeout.Token);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            return false;
         }
     }
 
@@ -520,16 +658,16 @@ public class Worker : BackgroundService
                 original_path = result.OriginalPath,
                 file_name = result.FileName,
                 file_size = result.FileSize,
-                agent_id = AgentId,
-                hostname = DeviceName,
+                agent_id = AgentConfig.AgentId,
+                hostname = AgentConfig.DeviceName,
                 details = result.Details
             };
-            using var request = CreateAgentRequest(HttpMethod.Post, $"{CommandResultsUrl}/{commandId}");
+            using var request = BrainClient.CreateRequest(HttpMethod.Post, $"/api/commands/result/{commandId}");
             request.Content = new StringContent(
                 JsonSerializer.Serialize(payload),
                 System.Text.Encoding.UTF8,
                 "application/json");
-            using var response = await _httpClient.SendAsync(request, stoppingToken);
+            using var response = await BrainClient.SendAsync(request, stoppingToken);
             response.EnsureSuccessStatusCode();
             _logger.LogInformation(
                 "Reported {status} result for analyst command {commandId}.",
@@ -569,46 +707,6 @@ public class Worker : BackgroundService
         return false;
     }
 
-    private static HttpRequestMessage CreateAgentRequest(HttpMethod method, string url)
-    {
-        var request = new HttpRequestMessage(method, url);
-        if (!string.IsNullOrWhiteSpace(AgentToken))
-        {
-            request.Headers.Add("X-Agent-Token", AgentToken);
-        }
-        return request;
-    }
-
-    private static string LoadOrCreateAgentId()
-    {
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var idDirectory = string.IsNullOrWhiteSpace(localAppData)
-            ? AppContext.BaseDirectory
-            : Path.Combine(localAppData, "VectorOne");
-        var idPath = Path.Combine(idDirectory, ".vectorone_id");
-
-        try
-        {
-            Directory.CreateDirectory(idDirectory);
-            if (File.Exists(idPath))
-            {
-                var existingId = File.ReadAllText(idPath).Trim();
-                if (Guid.TryParse(existingId, out var parsedId))
-                {
-                    return parsedId.ToString();
-                }
-            }
-
-            var agentId = Guid.NewGuid().ToString();
-            File.WriteAllText(idPath, agentId);
-            return agentId;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return DeviceName;
-        }
-    }
-
     private static string GetLocalIpAddress()
     {
         try
@@ -625,67 +723,5 @@ public class Worker : BackgroundService
         {
             return string.Empty;
         }
-    }
-
-    private static string? FindBackendDotEnv()
-    {
-        var startingDirectories = new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory };
-        foreach (var startingDirectory in startingDirectories)
-        {
-            for (var directory = new DirectoryInfo(startingDirectory); directory is not null; directory = directory.Parent)
-            {
-                var candidate = Path.Combine(directory.FullName, "Brain", "VectorOneBackend", ".env");
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private static IReadOnlyDictionary<string, string> LoadDotEnv(string? dotenvPath)
-    {
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (dotenvPath is null)
-        {
-            return values;
-        }
-
-        foreach (var sourceLine in File.ReadLines(dotenvPath))
-        {
-            var line = sourceLine.Trim();
-            if (line.Length == 0 || line.StartsWith('#'))
-            {
-                continue;
-            }
-
-            if (line.StartsWith("export ", StringComparison.Ordinal))
-            {
-                line = line[7..].TrimStart();
-            }
-
-            var separator = line.IndexOf('=');
-            if (separator <= 0)
-            {
-                continue;
-            }
-
-            var key = line[..separator].Trim();
-            var value = line[(separator + 1)..].Trim();
-            if (value.Length >= 2 &&
-                ((value[0] == '"' && value[^1] == '"') || (value[0] == '\'' && value[^1] == '\'')))
-            {
-                value = value[1..^1];
-            }
-
-            if (key.Length > 0)
-            {
-                values[key] = value;
-            }
-        }
-
-        return values;
     }
 }
