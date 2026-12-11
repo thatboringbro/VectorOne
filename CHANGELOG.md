@@ -1,0 +1,43 @@
+# Changelog
+
+## 1.2.0 (unreleased)
+
+### Added
+
+- Process monitoring on Windows and Linux, with eight starter Sigma process rules.
+- Process tree and attack timeline views in the Console.
+- Response actions: kill a process, isolate an endpoint, and release it.
+- Continuous integration for the Brain, Agent, and Console.
+
+### Fixed
+
+**Agent**
+
+- Files that arrive by rename, including browser downloads, were never reported.
+- Files still being written could be skipped or hashed too early.
+- Events were lost while the Brain was unavailable.
+- File contents were written to the Agent log.
+- A restore command could write outside the watched folders.
+
+**Brain**
+
+- Several Sigma features were ignored or evaluated incorrectly. Unsupported rules are now reported instead of silently never matching.
+- A file unknown to VirusTotal was treated as a failed lookup.
+- `create_analyst.py` crashed after creating the account.
+
+**Console**
+
+- Long MITRE ATT&CK lists stretched the event table and details.
+- Timestamps mixed time zones; they are now local time.
+- A brief network failure signed the analyst out, while an expired session did not.
+- Response history never counted completed actions.
+- "Brain link active" was shown even when the Brain was unreachable.
+
+**Launcher and tests**
+
+- After a crash, `vector_one.py` refused to start again on Windows.
+- `dotnet test Agent/VectorOne.sln` ran no tests.
+
+### Security
+
+- The Brain database is no longer tracked by Git.

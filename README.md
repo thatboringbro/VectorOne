@@ -20,6 +20,9 @@ Many security labs teach log analysis well, but stop short of showing how endpoi
 ## What VectorOne does
 
 - Watches selected high-risk filesystem locations and reports new-file metadata, SHA-256 hashes, and a bounded 256 KB content preview for local inspection.
+- Monitors processes: which program ran, what started it, and its command line. The Console shows each one as a process tree.
+- Puts file, process, and response activity on one attack timeline.
+- Responds to threats by killing a process or isolating an endpoint from the network.
 - Evaluates local YARA payload rules and Sigma telemetry rules, preserving explainable match evidence alongside enriched MITRE ATT&CK tactics and techniques (via VirusTotal sandbox trees and local metadata heuristics).
 - Isolates flagged files non-destructively into an AES-256-GCM encrypted vault on the endpoint, supporting full chain-of-custody audit logs and safe analyst restore or purge workflows.
 - Looks up file hashes with VirusTotal and Abuse.ch MalwareBazaar when credentials are configured, then caches results locally in SQLite.
@@ -34,11 +37,11 @@ VectorOne is a decoupled, three-tier monorepo. The Brain and Console communicate
 
 | Component | Path | Technology | Responsibility |
 | --- | --- | --- | --- |
-| **Agent** | [`Agent/VectorOne/`](./Agent/VectorOne/) | C# / .NET 8 Worker Service | Cross-platform background worker for Windows and Linux. Watches the current user's Downloads directory, temporary directories, and available startup-related locations; computes SHA-256 and a 256 KB content preview for newly created files; sends telemetry and 60-second heartbeats; polls for analyst commands every 10 seconds; manages AES-256-GCM encrypted quarantine isolation and restore/purge actions. |
+| **Agent** | [`Agent/VectorOne/`](./Agent/VectorOne/) | C# / .NET 8 Worker Service | Cross-platform background worker for Windows and Linux. Monitors processes and watches the top level of the current user's Downloads and Documents directories, temporary directories, and available startup-related locations; computes SHA-256 and a 256 KB content preview for newly created files; sends telemetry and 60-second heartbeats; polls for analyst commands every 10 seconds; manages encrypted quarantine, process termination, and host isolation. |
 | **Brain** | [`Brain/VectorOneBackend/`](./Brain/VectorOneBackend/) | Python / FastAPI / SQLite | Local control plane and REST API. Maintains agent and analyst registries, event and command data, cached threat intelligence, local YARA/Sigma rules, quarantine audit history, structured JSONL operational logs (`Brain/logs/vectorone.jsonl`), and asynchronous ECS SIEM forwarding. |
-| **SOC Console** | [`Console/`](./Console/) | React 19 / TypeScript / Vite | Dark-mode analyst interface for detection events, explainable rule matches, live rule inspection, quarantine vault management, SIEM delivery status, endpoint fleet status, and response history. Styling is implemented in the project's CSS files; Tailwind is not currently configured. |
+| **SOC Console** | [`Console/`](./Console/) | React 19 / TypeScript / Vite | Dark-mode analyst interface for detection events, process trees, the attack timeline, explainable rule matches, live rule inspection, quarantine vault management, SIEM delivery status, endpoint fleet status, and response history. Styling is implemented in the project's CSS files; Tailwind is not currently configured. |
 
-The Agent skips common partial-download and temporary files, hidden dotfiles, and selected development/cache directories. Response commands are accepted only for paths under the agent's watched locations. The Console and Brain refresh event, fleet, and history views periodically.
+The Agent skips common partial-download and temporary files, hidden dotfiles, and selected development/cache directories. File response commands are accepted only for paths under the agent's watched locations. The Console and Brain refresh event, fleet, and history views periodically.
 
 ### Data and response flow
 
@@ -50,6 +53,22 @@ The Agent skips common partial-download and temporary files, hidden dotfiles, an
 Rule packs are shipped under [`Brain/rules/`](./Brain/rules/) and can be reloaded, inspected, or tested directly through the authenticated API and Console.
 
 ![VectorOne Detection & Response](/img/vectorone_detection_page.png)
+
+### Process monitoring and response
+
+Process monitoring works without administrator rights, but the Agent needs them to isolate an endpoint and to catch very short-lived programs. Start VectorOne from an administrator terminal to enable both.
+
+Try it safely: run `powershell -EncodedCommand UwB0AGEAcgB0AC0AUwBsAGUAZQBwACAAOQAwAA==` on Windows. It only sleeps for 90 seconds, but the encoded command is flagged. Open **Processes**, follow the tree, and kill it.
+
+If an isolated endpoint loses its Brain, restore its network from an administrator terminal:
+
+```bash
+dotnet run --project Agent/VectorOne -- --release-isolation
+```
+
+> Process command lines can contain passwords, and the Brain stores them unencrypted. Monitor only systems you are authorized to monitor.
+
+See [the v1.2 design](./docs/v1.2-design.md) for how this works and its known limits.
 
 ## API keys and local configuration
 
@@ -183,12 +202,12 @@ Hash lookups are made against VirusTotal and MalwareBazaar when their API keys a
 
 Agents send heartbeats every 60 seconds. The Brain and Console use a 180-second timeout to classify a registered agent as offline, giving the UI a clear and understandable liveness rule.
 
-## Roadmap: v1.2+
+## Roadmap
 
 Planned directions for future releases and community contributions:
 
 - Pluggable multi-provider threat intelligence consensus (e.g., AlienVault OTX, custom offline IOC lists) and verdict-aware cache TTL expiration policies.
-- Native process-creation and parent-child telemetry collection in the C# Agent.
+- Network connection telemetry.
 - Containerized deployment (`docker-compose`) for one-command Brain + Console evaluation.
 
 ## Contributing
