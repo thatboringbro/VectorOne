@@ -430,7 +430,7 @@ function Dashboard({ token, analyst, onSignOut }: { token: string; analyst: Anal
                         <td className="event-id">EV-{event.id.toString().padStart(5, '0')}</td>
                         <td><VerdictBadge verdict={event.verdict} /></td>
                         <td className="file-cell"><button className="event-expand-button" aria-expanded={expandedEventId === event.id} onClick={(clickEvent) => { clickEvent.stopPropagation(); setExpandedEventId(expandedEventId === event.id ? null : event.id) }}><ChevronRight size={13} /><span className="event-file-label"><span className="file-name">{event.filename}</span><span className="file-path" title={event.filepath || 'No filepath stored'}>{event.filepath || 'PATH NOT AVAILABLE'}</span></span></button></td>
-                        <td><MitreBadges context={event.mitre_context} /></td>
+                        <td><MitreBadges context={event.mitre_context} compact /></td>
                         <td className="hash-cell" title={event.filehash}>{event.filehash}</td>
                         <td className="user-cell">{event.username}</td>
                         <td className="time-cell">{event.datecreated}</td>
@@ -1120,8 +1120,18 @@ function EventDetails({ event, token, onEnrich, enriching }: { event: EventRecor
   </div>
 }
 
-function MitreBadges({ context }: { context: MitreContext }) {
+function MitreBadges({ context, compact = false }: { context: MitreContext; compact?: boolean }) {
   if (!context.techniques.length) return <span className="mitre-unmapped">NO TECHNIQUES MAPPED</span>
+  if (compact) {
+    const [first, ...remaining] = context.techniques
+    const allTechniques = context.techniques
+      .map((technique) => `${technique.tactic} • ${technique.id} - ${technique.name}`)
+      .join('\n')
+    return <span className="mitre-badges mitre-badges-compact" title={allTechniques} aria-label={`${context.techniques.length} MITRE ATT&CK techniques; first is ${first.tactic} ${first.id} ${first.name}`}>
+      <span className="mitre-badge mitre-badge-compact">{first.tactic} • {first.id}</span>
+      {remaining.length > 0 && <span className="mitre-count-badge">+{remaining.length}</span>}
+    </span>
+  }
   return <span className="mitre-badges">
     {context.techniques.map((technique) => (
       <span className="mitre-badge" key={technique.id} title={technique.description || technique.name}>
