@@ -216,6 +216,8 @@ Contributions that improve portability, detection transparency, safe response wo
 
 ## License
 
+Copyright © 2026 Gbolahan Joel Adeoye (redacted)
+
 VectorOne is licensed under the [GNU General Public License v3.0](./LICENSE). You may use, study, change, and share it, including commercially. If you distribute a modified version, you must share its source code under the same license.
 
 ## Contact
