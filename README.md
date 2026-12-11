@@ -1,6 +1,6 @@
 # VectorOne
 
-[![Release](https://img.shields.io/badge/release-v1.1.0-blue)](https://github.com/ngwhitehat/VectorOne/releases)
+[![Release](https://img.shields.io/badge/release-v1.1.0-blue)](https://github.com/thatboringbro/VectorOne/releases)
 [![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/UI-React-149ECA?logo=react&logoColor=white)](https://react.dev/)
@@ -216,7 +216,7 @@ Contributions that improve portability, detection transparency, safe response wo
 
 ## License
 
-Copyright © 2026 Gbolahan Joel Adeoye (redacted)
+Copyright © 2026 Gbolahan Joel Adeoye (thatboringbro)
 
 VectorOne is licensed under the [GNU General Public License v3.0](./LICENSE). You may use, study, change, and share it, including commercially. If you distribute a modified version, you must share its source code under the same license.
 
@@ -224,6 +224,6 @@ VectorOne is licensed under the [GNU General Public License v3.0](./LICENSE). Yo
 
 You can also reach me via the following social media pages:
 
-[X (formerly Twitter)](https://x.com/ngwhitehat)
+[X (formerly Twitter)](https://x.com/thatboringbro)
 
 [LinkedIn](https://www.linkedin.com/in/gbolahan-joel-adeoye-0551bb2a1/)
