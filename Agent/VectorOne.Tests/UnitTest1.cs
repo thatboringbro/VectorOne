@@ -12,7 +12,7 @@ public class WorkerTests
 
         Assert.NotEmpty(directories);
         Assert.Contains(directories, path =>
-            string.Equals(Path.GetFullPath(path), Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase));
+            string.Equals(Path.GetFullPath(path), Path.TrimEndingDirectorySeparator(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(directories, path =>
             string.Equals(Path.GetFullPath(path), Path.GetFullPath(userProfile), StringComparison.OrdinalIgnoreCase));
         var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);

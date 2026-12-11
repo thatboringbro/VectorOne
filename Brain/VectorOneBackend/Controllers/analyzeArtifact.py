@@ -243,7 +243,7 @@ def check_virustotal(file_hash: str) -> dict:
     """Check the file hash against VirusTotal when an API key is configured."""
     api_key = _get_api_key("VT_API_KEY", "VIRUSTOTAL_API_KEY")
     if not api_key:
-        return {"available": False, "malicious": 0, "suspicious": 0, "error": "missing VT_API_KEY"}
+        return {"available": False, "malicious": 0, "suspicious": 0, "error": "missing VIRUSTOTAL_API_KEY"}
 
     url = f"https://www.virustotal.com/api/v3/files/{file_hash}"
     response = _request_json(

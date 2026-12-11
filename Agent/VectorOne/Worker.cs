@@ -114,7 +114,7 @@ public class Worker : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Failed to initialize watcher for {path}", watchPath);
+                _logger.LogWarning("Cannot watch {path}: {message}", watchPath, ex.Message);
             }
         }
 
@@ -134,7 +134,7 @@ public class Worker : BackgroundService
 
             try
             {
-                var fullPath = Path.GetFullPath(directory);
+                var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
                 if (Directory.Exists(fullPath))
                 {
                     discovered.Add(fullPath);

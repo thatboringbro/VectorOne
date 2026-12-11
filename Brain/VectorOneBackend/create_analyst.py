@@ -1,3 +1,4 @@
+import os
 from getpass import getpass
 from pathlib import Path
 import sqlite3
@@ -8,10 +9,10 @@ from loggingConfig import configure_logging
 from security import create_analyst, initialize_auth_database
 
 configure_logging()
-logger = logging.getLogger(__name__), initialize_auth_database
+logger = logging.getLogger(__name__)
 
-BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "vectorone_brain.db"
+
+DB_PATH = Path(os.environ.get("VECTORONE_DB_PATH") or Path(__file__).resolve().parent / "vectorone_brain.db")
 
 
 def main() -> None:
