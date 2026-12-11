@@ -33,7 +33,33 @@ def has_analyst_accounts() -> bool:
         return connection.execute("SELECT EXISTS (SELECT 1 FROM analysts LIMIT 1)").fetchone()[0] == 1
 
 
+def _windows_process_is_running(pid: int) -> bool:
+    # os.kill(pid, 0) is not a liveness probe on Windows: signal 0 is CTRL_C_EVENT.
+    import ctypes
+    from ctypes import wintypes
+
+    process_query_limited_information = 0x1000
+    error_access_denied = 5
+    still_active = 259
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+    if not handle:
+        return ctypes.get_last_error() == error_access_denied
+    try:
+        exit_code = wintypes.DWORD()
+        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))) and exit_code.value == still_active
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def process_is_running(pid: int) -> bool:
+    if os.name == "nt":
+        return _windows_process_is_running(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -138,8 +164,15 @@ def terminate_child(process: subprocess.Popen, name: str) -> None:
 
 def start() -> int:
     if LOCK_FILE.exists():
-        print(f"{LOCK_FILE.name} already exists. Run `python vector_one.py status` or `stop` first.", file=sys.stderr)
-        return 1
+        try:
+            stale = not any(process_is_running(pid) for pid in read_lock().values())
+        except ValueError:
+            stale = False
+        if not stale:
+            print(f"{LOCK_FILE.name} already exists. Run `python vector_one.py status` or `stop` first.", file=sys.stderr)
+            return 1
+        print(f"Removing stale {LOCK_FILE.name} left by a previous run.")
+        LOCK_FILE.unlink(missing_ok=True)
 
     try:
         if not has_analyst_accounts():
