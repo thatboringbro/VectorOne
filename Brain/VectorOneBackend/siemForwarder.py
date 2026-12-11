@@ -127,6 +127,14 @@ def normalize_to_ecs(event_kind: str, payload: dict) -> dict:
         event_action = "heartbeat"
         categories = ["host"]
         event_kind_value = "event"
+    elif kind == "process":
+        event_action = "process-started"
+        categories = ["process"]
+        event_kind_value = "alert" if verdict in _ALERT_VERDICTS else "event"
+    elif kind == "response":
+        event_action = action_value.casefold().replace("_", "-") or "response"
+        categories = ["process"] if action_value == "KILL_PROCESS" else ["host"]
+        event_kind_value = "event"
     else:
         event_action = "vectorone-siem-test"
         categories = ["configuration"]
@@ -134,6 +142,8 @@ def normalize_to_ecs(event_kind: str, payload: dict) -> dict:
 
     timestamp = _parse_timestamp(
         payload.get("timestamp")
+        or payload.get("observed_at")
+        or payload.get("started_at")
         or payload.get("datecreated")
         or payload.get("last_seen")
     ).isoformat().replace("+00:00", "Z")
@@ -224,6 +234,19 @@ def normalize_to_ecs(event_kind: str, payload: dict) -> dict:
         if sha256:
             file_document["hash"] = {"sha256": sha256}
         document["file"] = file_document
+    if kind == "process":
+        document["process"] = {
+            "entity_id": payload.get("process_guid"),
+            "pid": payload.get("pid"),
+            "name": payload.get("name"),
+            "executable": payload.get("image_path"),
+            "command_line": payload.get("command_line"),
+            "parent": {"pid": payload.get("ppid"), "entity_id": payload.get("parent_guid")},
+        }
+        document["user"] = {"name": payload.get("username")}
+    if kind == "response":
+        document["event"]["outcome"] = "failure" if payload.get("status") == "failed" else "success"
+        document["message"] = payload.get("target")
     if techniques:
         document["threat"] = {
             "technique": {
@@ -431,7 +454,9 @@ class SIEMForwarder:
             return False
         if self.config.forward_clean_events:
             return True
-        if event_kind == "detection":
+        if event_kind == "response":
+            return True
+        if event_kind in {"detection", "process"}:
             return str(payload.get("verdict", "")).casefold() in _ALERT_VERDICTS
         if event_kind == "quarantine_audit":
             return str(payload.get("action", "")).upper() in {"ISOLATED", "RESTORED", "PURGED"}

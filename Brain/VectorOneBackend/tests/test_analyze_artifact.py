@@ -777,8 +777,13 @@ class AnalyzeArtifactTests(unittest.TestCase):
             )
 
         with patch.object(main, "DB_PATH", self.db_path):
+            # Lookups run in the background so a slow provider cannot block the Console.
+            self.assertEqual(main.list_events()[0]["verdict"], "unknown")
+            mock_vt.assert_not_called()
+            from Controllers.analyzeArtifact import refresh_integrity_checks
+            refresh_integrity_checks()
+            refresh_integrity_checks()
             events = main.list_events()
-            main.list_events()
 
         self.assertEqual(events[0]["verdict"], "malicious")
         self.assertEqual(json.loads(events[0]["virustotal_result"])["malicious"], 2)

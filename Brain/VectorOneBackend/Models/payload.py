@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 class Payload(BaseModel):
@@ -11,6 +13,32 @@ class Payload(BaseModel):
     device_id: str = ""
     file_size: int | None = None
     content_b64: str | None = Field(default=None, max_length=350000)
+    observed_at: str | None = None
+
+
+class ProcessEvent(BaseModel):
+    event_type: Literal["start", "exit", "baseline"]
+    process_guid: str = Field(min_length=8, max_length=64)
+    parent_guid: str | None = Field(default=None, max_length=64)
+    pid: int = 0
+    ppid: int = 0
+    name: str = Field(default="", max_length=512)
+    image_path: str = Field(default="", max_length=4096)
+    command_line: str = Field(default="", max_length=8192)
+    username: str = Field(default="", max_length=256)
+    started_at: str | None = None
+    ended_at: str | None = None
+
+
+class ProcessBatch(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=128)
+    hostname: str = Field(default="", max_length=256)
+    os_product: Literal["windows", "linux", "macos"] | None = None
+    events: list[ProcessEvent] = Field(max_length=500)
+
+
+class KillProcessRequest(BaseModel):
+    include_children: bool = False
 
 
 class RuleTestRequest(BaseModel):
@@ -34,6 +62,9 @@ class AgentHeartbeat(BaseModel):
     hostname: str
     ip_address: str
     os_version: str
+    elevated: bool | None = None
+    isolated: bool | None = None
+    process_monitoring: str | None = None
 
 
 class CommandRequest(BaseModel):

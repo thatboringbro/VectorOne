@@ -10,7 +10,6 @@ tags:
   - attack.t1059
 logsource:
   category: file_event
-  product: windows
 level: high
 detection:
   selection_extension:

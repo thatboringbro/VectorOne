@@ -1,0 +1,198 @@
+title: Office Application Spawning a Script Interpreter
+id: 6f1f2c2e-9c0b-4d0c-9c3e-0b7f2f1a5d01
+status: experimental
+description: Detects an Office application starting a shell or script host, the classic malicious-document chain.
+author: VectorOne educational starter pack
+date: 2026/12/11
+tags:
+  - attack.execution
+  - attack.t1204.002
+  - attack.t1059
+logsource:
+  category: process_creation
+  product: windows
+level: high
+detection:
+  selection_parent:
+    ParentImage|endswith:
+      - \winword.exe
+      - \excel.exe
+      - \powerpnt.exe
+      - \outlook.exe
+      - \onenote.exe
+  selection_child:
+    Image|endswith:
+      - \powershell.exe
+      - \pwsh.exe
+      - \cmd.exe
+      - \wscript.exe
+      - \cscript.exe
+      - \mshta.exe
+      - \rundll32.exe
+      - \regsvr32.exe
+  condition: selection_parent and selection_child
+---
+title: Encoded PowerShell Command Line
+id: 6f1f2c2e-9c0b-4d0c-9c3e-0b7f2f1a5d02
+status: experimental
+description: Detects PowerShell started with a Base64-encoded command.
+author: VectorOne educational starter pack
+date: 2026/12/11
+tags:
+  - attack.execution
+  - attack.t1059.001
+logsource:
+  category: process_creation
+  product: windows
+level: high
+detection:
+  selection_image:
+    Image|endswith:
+      - \powershell.exe
+      - \pwsh.exe
+  selection_argument:
+    # Matches -e, -ec, -enc ... -EncodedCommand followed by a Base64 value.
+    CommandLine|re|i: '\s[-/]e(c|nc[a-z]*)?\s+["'']?[A-Za-z0-9+/=]{16,}'
+  condition: all of selection_*
+---
+title: Windows Utility Downloading a Remote File
+id: 6f1f2c2e-9c0b-4d0c-9c3e-0b7f2f1a5d03
+status: experimental
+description: Detects built-in Windows tools commonly abused to download payloads.
+author: VectorOne educational starter pack
+date: 2026/12/11
+tags:
+  - attack.command_and_control
+  - attack.t1105
+logsource:
+  category: process_creation
+  product: windows
+level: high
+detection:
+  certutil:
+    Image|endswith: \certutil.exe
+    CommandLine|contains:
+      - urlcache
+      - verifyctl
+  bitsadmin:
+    Image|endswith: \bitsadmin.exe
+    CommandLine|contains: /transfer
+  mshta:
+    Image|endswith: \mshta.exe
+    CommandLine|contains:
+      - http://
+      - https://
+  regsvr32:
+    Image|endswith: \regsvr32.exe
+    CommandLine|contains|all:
+      - '/i:'
+      - http
+  condition: 1 of them
+---
+title: Shadow Copy Deletion
+id: 6f1f2c2e-9c0b-4d0c-9c3e-0b7f2f1a5d04
+status: experimental
+description: Detects deletion of Windows volume shadow copies, a common ransomware step.
+author: VectorOne educational starter pack
+date: 2026/12/11
+tags:
+  - attack.impact
+  - attack.t1490
+logsource:
+  category: process_creation
+  product: windows
+level: critical
+detection:
+  vssadmin:
+    Image|endswith: \vssadmin.exe
+    CommandLine|contains|all:
+      - delete
+      - shadows
+  wmic:
+    Image|endswith: \wmic.exe
+    CommandLine|contains|all:
+      - shadowcopy
+      - delete
+  condition: 1 of them
+---
+title: Running Program Disguised as a Document
+id: 6f1f2c2e-9c0b-4d0c-9c3e-0b7f2f1a5d05
+status: experimental
+description: Detects a running program whose name imitates a document or image.
+author: VectorOne educational starter pack
+date: 2026/12/11
+tags:
+  - attack.defense_evasion
+  - attack.t1036.007
+logsource:
+  category: process_creation
+  product: windows
+level: high
+detection:
+  selection:
+    Image|endswith:
+      - .pdf.exe
+      - .docx.exe
+      - .xlsx.exe
+      - .jpg.exe
+      - .pdf.scr
+  condition: selection
+---
+title: Account Discovery With whoami
+id: 6f1f2c2e-9c0b-4d0c-9c3e-0b7f2f1a5d06
+status: experimental
+description: Detects whoami. Normal for administrators, but often the first command after a compromise.
+author: VectorOne educational starter pack
+date: 2026/12/11
+tags:
+  - attack.discovery
+  - attack.t1033
+logsource:
+  category: process_creation
+level: medium
+detection:
+  selection:
+    Image|endswith:
+      - \whoami.exe
+      - /whoami
+  condition: selection
+---
+title: Linux Reverse Shell Command Line
+id: 6f1f2c2e-9c0b-4d0c-9c3e-0b7f2f1a5d07
+status: experimental
+description: Detects shells redirected to a network socket.
+author: VectorOne educational starter pack
+date: 2026/12/11
+tags:
+  - attack.execution
+  - attack.t1059.004
+logsource:
+  category: process_creation
+  product: linux
+level: high
+detection:
+  selection:
+    CommandLine|contains:
+      - /dev/tcp/
+      - /dev/udp/
+      - 'nc -e '
+      - 'ncat -e '
+  condition: selection
+---
+title: Linux Download Piped to a Shell
+id: 6f1f2c2e-9c0b-4d0c-9c3e-0b7f2f1a5d08
+status: experimental
+description: Detects a shell command that downloads a script and runs it immediately.
+author: VectorOne educational starter pack
+date: 2026/12/11
+tags:
+  - attack.command_and_control
+  - attack.t1105
+logsource:
+  category: process_creation
+  product: linux
+level: medium
+detection:
+  selection:
+    CommandLine|re: '(curl|wget)\s.*\|\s*(sudo\s+)?(ba|z|da)?sh\b'
+  condition: selection

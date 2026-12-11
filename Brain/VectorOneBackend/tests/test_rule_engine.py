@@ -204,7 +204,9 @@ class RuleEngineTests(unittest.TestCase):
             gc.collect()
 
         self.assertEqual(response["verdict"], "malicious")
-        self.assertEqual(verdict, "malicious")
+        self.assertEqual(events[0]["verdict"], "malicious")
+        # The hash cache holds threat-intelligence results only; rule verdicts belong to the event.
+        self.assertEqual(verdict, "new")
         technique_ids = {item["id"] for item in response["mitre_context"]["techniques"]}
         self.assertIn("T1059", technique_ids)
         self.assertEqual(

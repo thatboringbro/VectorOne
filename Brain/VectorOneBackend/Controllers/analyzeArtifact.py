@@ -1,15 +1,22 @@
 import json
+import os
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib import error, request
 from dotenv import dotenv_values
 
+import processStore
+
 BASE_DIR = Path(__file__).resolve().parents[1]
 DOTENV_SETTINGS = dotenv_values(BASE_DIR / ".env")
-DB_PATH = BASE_DIR / "vectorone_brain.db"
+DB_PATH = Path(os.environ.get("VECTORONE_DB_PATH") or BASE_DIR / "vectorone_brain.db")
+
+# How long a threat-intelligence answer is trusted before it is looked up again.
+FAILED_LOOKUP_TTL = timedelta(minutes=5)
+CLEAN_LOOKUP_TTL = timedelta(hours=24)
 
 MITRE_TECHNIQUES = {
     "T1547.001": {
@@ -46,7 +53,7 @@ def initialize_database() -> None:
                 filetype TEXT,
                 file_size INTEGER,
                 datecreated TEXT,
-                filehash TEXT UNIQUE,
+                filehash TEXT,
                 mitre_id TEXT,
                 mitre_tactics TEXT,
                 mitre_context TEXT
@@ -72,6 +79,16 @@ def initialize_database() -> None:
             connection.execute("ALTER TABLE file_events ADD COLUMN mitre_context TEXT")
         if "rule_matches" not in columns:
             connection.execute("ALTER TABLE file_events ADD COLUMN rule_matches TEXT")
+        for column, declaration in (
+            ("verdict", "TEXT"),
+            ("observed_at", "TEXT"),
+            ("last_seen_at", "TEXT"),
+            ("occurrences", "INTEGER NOT NULL DEFAULT 1"),
+        ):
+            if column not in columns:
+                connection.execute(f"ALTER TABLE file_events ADD COLUMN {column} {declaration}")
+        _drop_unique_hash_constraint(connection)
+        connection.execute("CREATE INDEX IF NOT EXISTS ix_file_events_hash ON file_events(filehash)")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS integrity_checks (
@@ -106,8 +123,19 @@ def initialize_database() -> None:
         command_columns = {
             row[1] for row in connection.execute("PRAGMA table_info(pending_commands)")
         }
-        if "requested_by" not in command_columns:
-            connection.execute("ALTER TABLE pending_commands ADD COLUMN requested_by INTEGER")
+        for column, declaration in (
+            ("requested_by", "INTEGER"),
+            ("event_id", "INTEGER"),
+            ("quarantine_id", "TEXT"),
+            ("target_path", "TEXT"),
+            ("agent_id", "TEXT"),
+            ("process_guid", "TEXT"),
+            ("parameters", "TEXT"),
+            ("details", "TEXT"),
+            ("completed_at", "TEXT"),
+        ):
+            if column not in command_columns:
+                connection.execute(f"ALTER TABLE pending_commands ADD COLUMN {column} {declaration}")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS endpoint_assets (
@@ -133,6 +161,44 @@ def initialize_database() -> None:
             )
             """
         )
+        agent_columns = {row[1] for row in connection.execute("PRAGMA table_info(agents)")}
+        for column, declaration in (
+            ("elevated", "INTEGER"),
+            ("process_monitoring", "TEXT"),
+            ("isolation_status", "TEXT NOT NULL DEFAULT 'normal'"),
+        ):
+            if column not in agent_columns:
+                connection.execute(f"ALTER TABLE agents ADD COLUMN {column} {declaration}")
+        processStore.initialize(connection)
+
+
+def _drop_unique_hash_constraint(connection: sqlite3.Connection) -> None:
+    """Rebuild pre-1.2 tables, whose UNIQUE filehash hid a file seen on a second endpoint."""
+    unique_on_hash = any(
+        row[3] == "u"
+        and [info[2] for info in connection.execute(f'PRAGMA index_info("{row[1]}")')] == ["filehash"]
+        for row in connection.execute("PRAGMA index_list(file_events)").fetchall()
+    )
+    if not unique_on_hash:
+        return
+    table_info = connection.execute("PRAGMA table_info(file_events)").fetchall()
+    definitions, names = [], []
+    for _, name, kind, not_null, default, primary_key in table_info:
+        names.append(name)
+        if primary_key:
+            definitions.append(f"{name} INTEGER PRIMARY KEY AUTOINCREMENT")
+            continue
+        definitions.append(
+            f"{name} {kind}{' NOT NULL' if not_null else ''}{f' DEFAULT {default}' if default is not None else ''}"
+        )
+    column_list = ", ".join(names)
+    connection.execute("DROP TABLE IF EXISTS file_events_rebuilt")
+    connection.execute(f"CREATE TABLE file_events_rebuilt ({', '.join(definitions)})")
+    connection.execute(f"INSERT INTO file_events_rebuilt ({column_list}) SELECT {column_list} FROM file_events")
+    connection.execute("DROP TABLE file_events")
+    connection.execute("ALTER TABLE file_events_rebuilt RENAME TO file_events")
+
+
 def _get_api_key(*names: str) -> str | None:
     for name in names:
         value = DOTENV_SETTINGS.get(name)
@@ -186,6 +252,8 @@ def check_virustotal(file_hash: str) -> dict:
         method="GET",
     )
 
+    if response.get("status_code") == 404:
+        return {"available": True, "malicious": 0, "suspicious": 0, "not_found": True}
     if not response.get("ok"):
         return {"available": False, "malicious": 0, "suspicious": 0, "error": response.get("error")}
 
@@ -550,9 +618,77 @@ def ensure_integrity_check(file_hash: str) -> None:
         _run_and_store_integrity_checks(file_hash)
 
 
+def _needs_recheck(vt_text: str, abuse_text: str, verdict: str, checked_at: str) -> bool:
+    if verdict == "malicious":
+        return False
+    try:
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(checked_at)
+    except (TypeError, ValueError):
+        return False
+    results = []
+    if _get_api_key("VT_API_KEY", "VIRUSTOTAL_API_KEY"):
+        results.append(_decode_result(vt_text))
+    if _get_api_key("ABUSE_CH_API_KEY", "ABUSECH_API_KEY"):
+        results.append(_decode_result(abuse_text))
+    if not results:
+        return False
+    failed = any(not result.get("available") for result in results)
+    return age > (FAILED_LOOKUP_TTL if failed else CLEAN_LOOKUP_TTL)
+
+
+def _decode_result(text: str) -> dict:
+    try:
+        result = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def refresh_integrity_checks(limit: int = 2) -> list[str]:
+    """Look up hashes that were never checked, failed, or have expired.
+
+    Runs in the background so a slow provider never blocks the Console. Returns
+    the hashes whose verdict became worse.
+    """
+    initialize_database()
+    with closing(sqlite3.connect(DB_PATH)) as connection:
+        missing = connection.execute(
+            """
+            SELECT DISTINCT event.filehash FROM file_events AS event
+            LEFT JOIN integrity_checks AS checks ON checks.filehash = event.filehash
+            WHERE checks.filehash IS NULL AND event.filehash <> ''
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        cached = connection.execute(
+            "SELECT filehash, virustotal_result, abuse_ch_result, verdict, checked_at "
+            "FROM integrity_checks WHERE verdict <> 'malicious' ORDER BY checked_at"
+        ).fetchall()
+    due = [(row[0], "new") for row in missing]
+    due += [(row[0], row[3]) for row in cached if _needs_recheck(*row[1:])]
+    rank = {"suspicious": 1, "malicious": 2}
+    worsened = []
+    for file_hash, previous in due[:limit]:
+        if rank.get(_run_and_store_integrity_checks(file_hash), 0) > rank.get(previous, 0):
+            worsened.append(file_hash)
+    return worsened
+
+
 def _run_and_store_integrity_checks(file_hash: str) -> str:
     vt = check_virustotal(file_hash)
     abuse = check_abuse_ch(file_hash)
+    with closing(sqlite3.connect(DB_PATH)) as connection:
+        previous = connection.execute(
+            "SELECT virustotal_result, abuse_ch_result FROM integrity_checks WHERE filehash = ?",
+            (file_hash,),
+        ).fetchone()
+    if previous is not None:
+        # A provider outage must not erase an earlier successful answer.
+        if not vt.get("available") and _decode_result(previous[0]).get("available"):
+            vt = _decode_result(previous[0])
+        if not abuse.get("available") and _decode_result(previous[1]).get("available"):
+            abuse = _decode_result(previous[1])
     mitre_context, mitre_checked_at = fetch_virustotal_mitre_trees(file_hash, vt)
 
     if vt.get("malicious", 0) > 0 or abuse.get("malicious") is True:

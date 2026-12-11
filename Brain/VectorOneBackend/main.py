@@ -3,13 +3,15 @@ from contextlib import asynccontextmanager, closing
 import hmac
 import json
 import logging
+import os
 from pathlib import Path
 import sqlite3
+import threading
 import time
 from uuid import uuid4
 
 from dotenv import dotenv_values
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -24,10 +26,14 @@ from Models.payload import (
     AnalystLogin,
     CommandRequest,
     EndpointHeartbeat,
+    KillProcessRequest,
     Payload,
+    ProcessBatch,
     QuarantineActionRequest,
     RuleTestRequest,
 )
+import processStore
+from processStore import EFFECTIVE_FILE_VERDICT
 import ruleEngine
 import siemForwarder
 from security import (
@@ -39,18 +45,48 @@ from security import (
 )
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "vectorone_brain.db"
+DB_PATH = Path(os.environ.get("VECTORONE_DB_PATH") or BASE_DIR / "vectorone_brain.db")
+PROCESS_RETENTION_DAYS = 7
+MAINTENANCE_INTERVAL_SECONDS = 30
 AGENT_TOKEN = (dotenv_values(BASE_DIR / ".env").get("VECTORONE_AGENT_TOKEN") or "").strip()
 logger = logging.getLogger(__name__)
 siem_forwarder = siemForwarder.SIEMForwarder(lambda: DB_PATH)
 
 
+def _forward_worsened_detections(file_hashes: list[str]) -> None:
+    for file_hash in file_hashes:
+        with closing(sqlite3.connect(DB_PATH)) as connection:
+            event_ids = [
+                row[0]
+                for row in connection.execute("SELECT id FROM file_events WHERE filehash = ?", (file_hash,))
+            ]
+        for event_id in event_ids:
+            event = _detection_record(event_id)
+            siem_forwarder.enqueue("detection", {**event, "event_id": event_id})
+
+
+def _run_maintenance(stop: threading.Event) -> None:
+    """Refresh threat intelligence and prune old processes without blocking requests."""
+    next_prune = 0.0
+    while not stop.wait(MAINTENANCE_INTERVAL_SECONDS):
+        try:
+            _forward_worsened_detections(analyzeArtifact.refresh_integrity_checks())
+            if time.monotonic() >= next_prune:
+                processStore.prune(DB_PATH, PROCESS_RETENTION_DAYS)
+                next_prune = time.monotonic() + 3600
+        except Exception:
+            logger.exception("Background maintenance failed", extra={"event_type": "maintenance.failed"})
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await siem_forwarder.startup()
+    stop = threading.Event()
+    threading.Thread(target=_run_maintenance, args=(stop,), name="vectorone-maintenance", daemon=True).start()
     try:
         yield
     finally:
+        stop.set()
         await siem_forwarder.shutdown()
 
 
@@ -176,29 +212,17 @@ def logout(
 def receive_telemetry(payload: Payload, _: None = Depends(require_agent_token)):
     started_at = time.perf_counter()
     try:
-        verdict = analyzeArtifact.analyze(payload.filehash)
+        cti_verdict = analyzeArtifact.analyze(payload.filehash)
+        if cti_verdict == "duplicate":
+            with closing(sqlite3.connect(DB_PATH)) as connection:
+                cached_verdict = connection.execute(
+                    "SELECT verdict FROM integrity_checks WHERE filehash = ?",
+                    (payload.filehash,),
+                ).fetchone()
+            cti_verdict = cached_verdict[0] if cached_verdict else "new"
         rule_matches = ruleEngine.evaluate_telemetry(payload.model_dump())
-        if rule_matches:
-            base_verdict = verdict
-            if verdict == "duplicate":
-                with closing(sqlite3.connect(DB_PATH)) as connection, connection:
-                    cached_verdict = connection.execute(
-                        "SELECT verdict FROM integrity_checks WHERE filehash = ?",
-                        (payload.filehash,),
-                    ).fetchone()
-                base_verdict = cached_verdict[0] if cached_verdict else "new"
-            verdict = ruleEngine.elevate_verdict(base_verdict, rule_matches)
-            if verdict in {"malicious", "suspicious"} and payload.filehash:
-                with closing(sqlite3.connect(DB_PATH)) as connection, connection:
-                    connection.execute(
-                        """
-                        UPDATE integrity_checks SET verdict = ?
-                        WHERE filehash = ?
-                          AND (verdict NOT IN ('malicious', 'suspicious')
-                               OR (? = 'malicious' AND verdict = 'suspicious'))
-                        """,
-                        (verdict, payload.filehash, verdict),
-                    )
+        verdict = ruleEngine.elevate_verdict(cti_verdict, rule_matches)
+        observed_at = processStore.utc_text(payload.observed_at)
         mitre_context = analyzeArtifact.mitre_context_for_event(
             payload.filehash,
             payload.filepath,
@@ -206,68 +230,69 @@ def receive_telemetry(payload: Payload, _: None = Depends(require_agent_token)):
             verdict,
         )
         mitre_context = ruleEngine.merge_mitre_techniques(mitre_context, rule_matches)
-        techniques = mitre_context["techniques"]
-        first_technique = techniques[0] if techniques else None
         with closing(sqlite3.connect(DB_PATH)) as connection, connection:
-            cursor = connection.execute(
+            # One event per file, endpoint, and path. Rows missing a path or device predate
+            # that identity and are completed rather than duplicated.
+            existing = connection.execute(
                 """
-                INSERT OR IGNORE INTO file_events
-                        (filename, username, filetype, file_size, datecreated, filehash, filepath, device_name, device_id,
-                     mitre_id, mitre_tactics, mitre_context)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                    payload.filename,
-                    payload.username,
-                    payload.filetype,
-                    payload.file_size,
-                    payload.datecreated,
-                    payload.filehash,
-                    payload.filepath,
-                    payload.device_name,
-                    payload.device_id,
-                    first_technique["id"] if first_technique else None,
-                    first_technique["tactic"] if first_technique else None,
-                    json.dumps(mitre_context),
-                ),
-            )
-            inserted = cursor.rowcount > 0
-            if not inserted and (
-                payload.filepath
-                or payload.device_name
-                or payload.device_id
-                or payload.file_size is not None
-            ):
-                connection.execute(
+                SELECT id FROM file_events
+                WHERE filehash = ?
+                  AND (filepath = ? OR filepath = '')
+                  AND (device_id = ? OR device_id = '')
+                ORDER BY (filepath = '' OR device_id = ''), id LIMIT 1
+                """,
+                (payload.filehash, payload.filepath, payload.device_id),
+            ).fetchone()
+            inserted = existing is None
+            if inserted:
+                event_id = connection.execute(
                     """
-                    UPDATE file_events
-                    SET filepath = CASE WHEN filepath IS NULL OR filepath = '' THEN ? ELSE filepath END,
-                        device_name = CASE WHEN device_name IS NULL OR device_name = '' THEN ? ELSE device_name END,
-                        device_id = CASE WHEN device_id IS NULL OR device_id = '' THEN ? ELSE device_id END,
-                        file_size = CASE WHEN file_size IS NULL OR file_size = 0 THEN ? ELSE file_size END
-                    WHERE filehash = ?
-                      AND ((filepath IS NULL OR filepath = '')
-                           OR (device_name IS NULL OR device_name = '')
-                           OR (device_id IS NULL OR device_id = '')
-                           OR (file_size IS NULL OR file_size = 0))
+                    INSERT INTO file_events
+                        (filename, username, filetype, file_size, datecreated, filehash, filepath,
+                         device_name, device_id, observed_at, last_seen_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
+                        payload.filename,
+                        payload.username,
+                        payload.filetype,
+                        payload.file_size,
+                        payload.datecreated,
+                        payload.filehash,
                         payload.filepath,
                         payload.device_name,
                         payload.device_id,
+                        observed_at,
+                        observed_at,
+                    ),
+                ).lastrowid
+            else:
+                event_id = existing[0]
+                connection.execute(
+                    """
+                    UPDATE file_events
+                    SET filepath = ?, device_id = ?,
+                        device_name = CASE WHEN ? <> '' THEN ? ELSE device_name END,
+                        file_size = COALESCE(?, file_size),
+                        observed_at = COALESCE(observed_at, ?),
+                        last_seen_at = ?, occurrences = occurrences + 1
+                    WHERE id = ?
+                    """,
+                    (
+                        payload.filepath,
+                        payload.device_id,
+                        payload.device_name,
+                        payload.device_name,
                         payload.file_size,
-                        payload.filehash,
+                        observed_at,
+                        observed_at,
+                        event_id,
                     ),
                 )
             connection.execute(
-                "UPDATE file_events SET rule_matches = ? WHERE filehash = ?",
-                (json.dumps(rule_matches), payload.filehash),
+                "UPDATE file_events SET rule_matches = ?, verdict = ? WHERE id = ?",
+                (json.dumps(rule_matches), verdict, event_id),
             )
-            event = connection.execute(
-                "SELECT id FROM file_events WHERE filehash = ?",
-                (payload.filehash,),
-            ).fetchone()
-            event_id = event[0] if event is not None else None
             vt_result = None
             if payload.filehash:
                 cached_vt = connection.execute(
@@ -275,10 +300,10 @@ def receive_telemetry(payload: Payload, _: None = Depends(require_agent_token)):
                     (payload.filehash,),
                 ).fetchone()
                 vt_result = cached_vt[0] if cached_vt else None
-            if event is not None:
-                analyzeArtifact.persist_event_mitre_context(connection, event[0], mitre_context)
+            analyzeArtifact.persist_event_mitre_context(connection, event_id, mitre_context)
 
         siem_payload = payload.model_dump(exclude={"content_b64"})
+        siem_payload["observed_at"] = observed_at
         siem_payload.update(
             {
                 "event_id": event_id,
@@ -310,43 +335,53 @@ def receive_telemetry(payload: Payload, _: None = Depends(require_agent_token)):
             "Telemetry ingestion failed",
             extra={"event_type": "detection.ingestion_failed"},
         )
-        return {"status": "error", "message": str(exc)}
+        # A success status here would make the Agent discard the event.
+        raise HTTPException(status_code=500, detail="Telemetry ingestion failed") from exc
+
+
+# Latest response for an event. A failed restore or purge leaves the file isolated, so it is skipped.
+RESPONSE_STATUS = " ".join(
+    f"""
+    (
+        SELECT command.{column}
+        FROM pending_commands AS command
+        WHERE command.action IN ('delete', 'quarantine', 'restore', 'purge')
+          AND NOT (command.action IN ('restore', 'purge') AND command.status = 'failed')
+          AND (command.event_id = event.id
+               OR (command.event_id IS NULL AND command.filepath = event.filepath))
+        ORDER BY command.id DESC
+        LIMIT 1
+    ) AS {alias}{separator}
+    """
+    for column, alias, separator in (
+        ("status", "response_status", ","),
+        ("completed_at", "response_completed_at", ""),
+    )
+)
+
+
+def _clear_outdated_response(event: dict) -> None:
+    """A file that reappeared after it was handled needs a new response."""
+    completed_at = event.pop("response_completed_at", None)
+    last_seen_at = event.get("last_seen_at")
+    if completed_at and last_seen_at and last_seen_at > completed_at:
+        event["response_status"] = None
 
 
 @app.get("/api/events")
 def list_events(_: dict = Depends(get_current_analyst)):
     with sqlite3.connect(DB_PATH) as connection:
-        missing_checks = connection.execute(
-            """
-            SELECT event.filehash
-            FROM file_events AS event
-            LEFT JOIN integrity_checks AS checks ON checks.filehash = event.filehash
-            WHERE checks.filehash IS NULL
-            ORDER BY event.id DESC
-            LIMIT 50
-            """
-        ).fetchall()
-    for (file_hash,) in missing_checks:
-        analyzeArtifact.ensure_integrity_check(file_hash)
-
-    with sqlite3.connect(DB_PATH) as connection:
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
-            """
+            f"""
             SELECT event.id, event.filename, event.username, event.filetype, event.file_size,
                    event.datecreated, event.filehash, event.filepath, event.device_name,
+                   event.observed_at, event.last_seen_at, event.occurrences,
                    event.mitre_id, event.mitre_tactics, event.mitre_context,
                    event.rule_matches,
-                   COALESCE(checks.verdict, 'unknown') AS verdict,
+                   {EFFECTIVE_FILE_VERDICT} AS verdict,
                    checks.virustotal_result, checks.abuse_ch_result,
-                   (
-                       SELECT command.status
-                       FROM pending_commands AS command
-                       WHERE command.filepath = event.filepath
-                         AND command.action IN ('delete', 'quarantine')
-                       ORDER BY command.id DESC
-                       LIMIT 1
-                   ) AS response_status
+                   {RESPONSE_STATUS}
             FROM file_events AS event
             LEFT JOIN integrity_checks AS checks ON checks.filehash = event.filehash
             ORDER BY event.id DESC
@@ -374,6 +409,7 @@ def list_events(_: dict = Depends(get_current_analyst)):
             event["rule_matches"] = json.loads(event["rule_matches"] or "[]")
         except (TypeError, json.JSONDecodeError):
             event["rule_matches"] = []
+        _clear_outdated_response(event)
         events.append(event)
     return events
 
@@ -384,21 +420,15 @@ def enrich_detection_mitre(event_id: int, analyst: dict = Depends(get_current_an
     with sqlite3.connect(DB_PATH) as connection:
         connection.row_factory = sqlite3.Row
         row = connection.execute(
-            """
+            f"""
             SELECT event.id, event.filename, event.username, event.filetype, event.file_size,
                    event.datecreated, event.filehash, event.filepath, event.device_name,
+                   event.observed_at, event.last_seen_at, event.occurrences,
                    event.mitre_id, event.mitre_tactics,
                    event.mitre_context, event.rule_matches,
-                   COALESCE(checks.verdict, 'unknown') AS verdict,
+                   {EFFECTIVE_FILE_VERDICT} AS verdict,
                    checks.virustotal_result, checks.abuse_ch_result,
-                   (
-                       SELECT command.status
-                       FROM pending_commands AS command
-                       WHERE command.filepath = event.filepath
-                         AND command.action IN ('delete', 'quarantine')
-                       ORDER BY command.id DESC
-                       LIMIT 1
-                   ) AS response_status
+                   {RESPONSE_STATUS}
             FROM file_events AS event
             LEFT JOIN integrity_checks AS checks ON checks.filehash = event.filehash
             WHERE event.id = ?
@@ -426,20 +456,26 @@ def enrich_detection_mitre(event_id: int, analyst: dict = Depends(get_current_an
     first_technique = techniques[0] if techniques else None
     event["mitre_id"] = first_technique["id"] if first_technique else None
     event["mitre_tactics"] = first_technique["tactic"] if first_technique else None
+    _clear_outdated_response(event)
     return event
 
 
 @app.get("/api/detections/{event_id}/ecs")
 def get_detection_ecs(event_id: int, _: dict = Depends(get_current_analyst)):
+    return siemForwarder.normalize_to_ecs("detection", _detection_record(event_id))
+
+
+def _detection_record(event_id: int) -> dict:
     connection = sqlite3.connect(DB_PATH)
     try:
         connection.row_factory = sqlite3.Row
         row = connection.execute(
-            """
-            SELECT event.id, event.filename, event.filetype, event.file_size, event.datecreated,
+            f"""
+            SELECT event.id, event.id AS event_id, event.filename, event.filetype, event.file_size,
+                   event.datecreated, event.observed_at,
                    event.filehash, event.filepath, event.device_name, event.device_id,
                    event.mitre_context, event.rule_matches,
-                   COALESCE(checks.verdict, 'unknown') AS verdict,
+                   {EFFECTIVE_FILE_VERDICT} AS verdict,
                    checks.virustotal_result
             FROM file_events AS event
             LEFT JOIN integrity_checks AS checks ON checks.filehash = event.filehash
@@ -457,7 +493,7 @@ def get_detection_ecs(event_id: int, _: dict = Depends(get_current_analyst)):
         event["rule_matches"] = json.loads(event["rule_matches"] or "[]")
     except (TypeError, json.JSONDecodeError):
         event["rule_matches"] = []
-    return siemForwarder.normalize_to_ecs("detection", event)
+    return event
 
 
 @app.get("/api/siem/status")
@@ -524,7 +560,7 @@ def list_endpoints(_: dict = Depends(get_current_analyst)):
     with sqlite3.connect(DB_PATH) as connection:
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
-            """
+            f"""
             SELECT asset.device_id, asset.device_name, asset.username, asset.os_version,
                    asset.domain_name, asset.first_seen, asset.last_seen,
                    COALESCE(stats.event_count, 0) AS event_count,
@@ -535,8 +571,8 @@ def list_endpoints(_: dict = Depends(get_current_analyst)):
             LEFT JOIN (
                 SELECT event.device_id,
                        COUNT(*) AS event_count,
-                       SUM(CASE WHEN checks.verdict = 'malicious' THEN 1 ELSE 0 END) AS malicious_count,
-                       SUM(CASE WHEN checks.verdict = 'suspicious' THEN 1 ELSE 0 END) AS suspicious_count,
+                       SUM(CASE WHEN {EFFECTIVE_FILE_VERDICT} = 'malicious' THEN 1 ELSE 0 END) AS malicious_count,
+                       SUM(CASE WHEN {EFFECTIVE_FILE_VERDICT} = 'suspicious' THEN 1 ELSE 0 END) AS suspicious_count,
                        COUNT(DISTINCT event.filehash) AS observed_files
                 FROM file_events AS event
                 LEFT JOIN integrity_checks AS checks ON checks.filehash = event.filehash
@@ -578,6 +614,27 @@ def agent_heartbeat(heartbeat: AgentHeartbeat, _: None = Depends(require_agent_t
                 last_seen,
             ),
         )
+        connection.execute(
+            """
+            UPDATE agents SET elevated = COALESCE(?, elevated),
+                              process_monitoring = COALESCE(?, process_monitoring)
+            WHERE agent_id = ?
+            """,
+            (heartbeat.elevated, heartbeat.process_monitoring, agent_id),
+        )
+        # The endpoint is the source of truth, except while a change is still in flight.
+        if heartbeat.isolated is not None:
+            connection.execute(
+                """
+                UPDATE agents SET isolation_status = ?
+                WHERE agent_id = ? AND NOT EXISTS (
+                    SELECT 1 FROM pending_commands
+                    WHERE agent_id = ? AND status = 'pending'
+                      AND action IN ('isolate_host', 'release_host')
+                )
+                """,
+                ("isolated" if heartbeat.isolated else "normal", agent_id, agent_id),
+            )
     siem_forwarder.enqueue("agent_heartbeat", heartbeat.model_dump())
     logger.info(
         "Agent heartbeat received",
@@ -593,7 +650,8 @@ def list_agents(_: dict = Depends(get_current_analyst)):
     with sqlite3.connect(DB_PATH) as connection:
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
-            "SELECT agent_id, hostname, ip_address, os_version, status, last_seen FROM agents"
+            "SELECT agent_id, hostname, ip_address, os_version, status, last_seen, "
+            "elevated, process_monitoring, isolation_status FROM agents ORDER BY hostname"
         ).fetchall()
         statuses = {}
         for row in rows:
@@ -618,6 +676,9 @@ def list_agents(_: dict = Depends(get_current_analyst)):
                 "os_version": row["os_version"],
                 "status": statuses[row["agent_id"]],
                 "last_seen": row["last_seen"],
+                "elevated": None if row["elevated"] is None else bool(row["elevated"]),
+                "process_monitoring": row["process_monitoring"],
+                "isolation_status": row["isolation_status"],
             }
             for row in rows
         ]
@@ -691,6 +752,12 @@ def issue_command(command: CommandRequest, analyst: dict = Depends(get_current_a
                 (filepath,),
             ).fetchone()
 
+        if event is not None and connection.execute(
+            "SELECT 1 FROM pending_commands WHERE event_id = ? AND action = 'quarantine' AND status = 'pending'",
+            (event["id"],),
+        ).fetchone():
+            raise HTTPException(status_code=409, detail="a quarantine request for this event is already pending")
+
         cursor = connection.execute(
             """
             INSERT INTO pending_commands
@@ -730,7 +797,7 @@ def issue_command(command: CommandRequest, analyst: dict = Depends(get_current_a
             connection,
             quarantine_id,
             "ISOLATE_REQUESTED",
-            "analyst",
+            analyst.get("email") or "analyst",
             {"event_id": event["id"] if event is not None else None, "command_id": command_id},
             now,
         )
@@ -756,16 +823,18 @@ def list_pending_commands(
             """
             SELECT command.id, command.filepath, command.action, command.status,
                    command.created_at, command.event_id, command.quarantine_id,
-                   command.target_path, record.sha256
+                   command.target_path, record.sha256,
+                   command.process_guid, command.parameters
             FROM pending_commands AS command
             LEFT JOIN quarantine_records AS record
                 ON record.quarantine_id = command.quarantine_id
             WHERE command.status = 'pending'
               AND (? IS NULL OR record.agent_id IS NULL OR record.agent_id = ''
                    OR record.agent_id = ?)
+              AND (command.agent_id IS NULL OR command.agent_id = ?)
             ORDER BY command.id ASC
             """,
-            (x_agent_id, x_agent_id),
+            (x_agent_id, x_agent_id, x_agent_id),
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -866,7 +935,7 @@ def _queue_quarantine_action(
             connection,
             quarantine_id,
             requested_audit_action,
-            "analyst",
+            analyst.get("email") or "analyst",
             {"command_id": command_id, "target_path": normalized_target},
             now,
         )
@@ -950,7 +1019,7 @@ def report_command_result(
         connection.row_factory = sqlite3.Row
         command = connection.execute(
             """
-            SELECT id, action, status, quarantine_id
+            SELECT id, action, status, quarantine_id, agent_id, filepath
             FROM pending_commands WHERE id = ?
             """,
             (command_id,),
@@ -959,6 +1028,9 @@ def report_command_result(
             raise HTTPException(status_code=404, detail="command not found")
         if command["status"] != "pending":
             return {"id": command_id, "status": command["status"]}
+
+        if command["action"] in RESPONSE_OUTCOMES:
+            return _record_response_result(connection, command, result)
 
         expected_statuses = {
             "quarantine": {"isolated", "failed"},
@@ -1007,6 +1079,12 @@ def report_command_result(
             "restored": "RESTORED",
             "purged": "PURGED",
         }.get(status, "FAILED")
+        # A failed restore or purge leaves the encrypted copy in the vault, so it stays recoverable.
+        record_status = (
+            "isolated"
+            if result.status == "failed" and command["action"] in {"restore", "purge"}
+            else status
+        )
         connection.execute(
             """
             UPDATE quarantine_records
@@ -1023,9 +1101,9 @@ def report_command_result(
             WHERE quarantine_id = ?
             """,
             (
-                status,
+                record_status,
                 result.vault_path,
-                status,
+                record_status,
                 result.sha256 or "",
                 result.sha256 or "",
                 result.file_size,
@@ -1050,8 +1128,8 @@ def report_command_result(
             now,
         )
         connection.execute(
-            "UPDATE pending_commands SET status = ? WHERE id = ?",
-            (status, command_id),
+            "UPDATE pending_commands SET status = ?, completed_at = ?, details = ? WHERE id = ?",
+            (status, processStore.utc_text(now), details.get("details"), command_id),
         )
 
     if status in {"isolated", "restored", "purged"}:
@@ -1083,21 +1161,202 @@ def report_command_result(
     return {"id": command_id, "quarantine_id": command["quarantine_id"], "status": status}
 
 
+# Statuses an Agent may report for each live-response action.
+RESPONSE_OUTCOMES = {
+    "kill_process": {"killed", "already_exited", "failed"},
+    "isolate_host": {"host_isolated", "failed"},
+    "release_host": {"host_released", "failed"},
+}
+
+
+def _queue_response(
+    action: str,
+    agent_id: str,
+    target: str,
+    analyst: dict,
+    process_guid: str | None = None,
+    parameters: dict | None = None,
+) -> dict:
+    now = processStore.utc_text()
+    with processStore.connect(DB_PATH) as connection:
+        related = ("kill_process",) if action == "kill_process" else ("isolate_host", "release_host")
+        pending = connection.execute(
+            f"SELECT 1 FROM pending_commands WHERE agent_id = ? AND status = 'pending' "
+            f"AND action IN ({', '.join('?' * len(related))}) AND process_guid IS ?",
+            (agent_id, *related, process_guid),
+        ).fetchone()
+        if pending:
+            raise HTTPException(status_code=409, detail="the same kind of request is already pending for this target")
+        command_id = connection.execute(
+            """
+            INSERT INTO pending_commands
+                (filepath, action, status, created_at, requested_by, agent_id, process_guid, parameters)
+            VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)
+            """,
+            (target, action, now, analyst["id"], agent_id, process_guid, json.dumps(parameters or {})),
+        ).lastrowid
+        if action in {"isolate_host", "release_host"}:
+            connection.execute(
+                "UPDATE agents SET isolation_status = ? WHERE agent_id = ?",
+                ("pending_isolation" if action == "isolate_host" else "pending_release", agent_id),
+            )
+    logger.info(
+        "Response action queued",
+        extra={
+            "event_type": "response.queued",
+            "agent_id": agent_id,
+            "context": {"action": action, "target": target, "analyst": analyst.get("email")},
+        },
+    )
+    return {"id": command_id, "action": action, "status": "pending", "target": target, "created_at": now}
+
+
+def _record_response_result(connection: sqlite3.Connection, command, result: AgentCommandResult) -> dict:
+    action = command["action"]
+    if result.agent_id != command["agent_id"]:
+        raise HTTPException(status_code=403, detail="Agent does not own this command")
+    if result.status not in RESPONSE_OUTCOMES[action]:
+        raise HTTPException(status_code=422, detail="result status does not match the command action")
+    connection.execute(
+        "UPDATE pending_commands SET status = ?, completed_at = ?, details = ? WHERE id = ?",
+        (result.status, processStore.utc_text(), result.details, command["id"]),
+    )
+    if action != "kill_process":
+        isolated = (action == "isolate_host") == (result.status != "failed")
+        connection.execute(
+            "UPDATE agents SET isolation_status = ? WHERE agent_id = ?",
+            ("isolated" if isolated else "normal", command["agent_id"]),
+        )
+    siem_forwarder.enqueue(
+        "response",
+        {
+            "action": action,
+            "status": result.status,
+            "agent_id": command["agent_id"],
+            "hostname": result.hostname,
+            "target": command["filepath"],
+        },
+    )
+    logger.info(
+        "Response action completed",
+        extra={
+            "event_type": "response.completed",
+            "agent_id": command["agent_id"],
+            "context": {"action": action, "status": result.status, "details": result.details},
+        },
+    )
+    return {"id": command["id"], "status": result.status}
+
+
+@app.post("/api/telemetry/processes")
+def receive_processes(batch: ProcessBatch, _: None = Depends(require_agent_token)):
+    alerts = processStore.record_batch(DB_PATH, batch)
+    for alert in alerts:
+        siem_forwarder.enqueue("process", alert)
+        logger.warning(
+            "Suspicious process detected",
+            extra={
+                "event_type": "process.detected",
+                "agent_id": batch.agent_id,
+                "context": {"process": alert["name"], "verdict": alert["verdict"]},
+            },
+        )
+    return {"status": "success", "received": len(batch.events), "alerts": len(alerts)}
+
+
+@app.get("/api/processes")
+def list_processes(
+    agent_id: str | None = None,
+    verdict: str | None = None,
+    q: str | None = None,
+    limit: int = Query(default=200, ge=1, le=500),
+    _: dict = Depends(get_current_analyst),
+):
+    return processStore.list_processes(DB_PATH, agent_id, verdict, q, limit)
+
+
+@app.get("/api/processes/{process_guid}/tree")
+def get_process_tree(process_guid: str, _: dict = Depends(get_current_analyst)):
+    tree = processStore.process_tree(DB_PATH, process_guid)
+    if tree is None:
+        raise HTTPException(status_code=404, detail="process not found")
+    return tree
+
+
+@app.post("/api/processes/{process_guid}/kill", status_code=201)
+def kill_process(
+    process_guid: str,
+    request: KillProcessRequest,
+    analyst: dict = Depends(get_current_analyst),
+):
+    process = processStore.get_process(DB_PATH, process_guid)
+    if process is None:
+        raise HTTPException(status_code=404, detail="process not found")
+    if process["ended_at"]:
+        raise HTTPException(status_code=409, detail="this process has already exited")
+    return _queue_response(
+        "kill_process",
+        process["agent_id"],
+        f"{process['name']} (PID {process['pid']})",
+        analyst,
+        process_guid,
+        {"include_children": request.include_children},
+    )
+
+
+@app.get("/api/timeline")
+def get_timeline(
+    agent_id: str | None = None,
+    hours: int = Query(default=24, ge=1, le=720),
+    notable: bool = True,
+    limit: int = Query(default=300, ge=1, le=1000),
+    _: dict = Depends(get_current_analyst),
+):
+    return processStore.timeline(DB_PATH, agent_id, hours, notable, limit)
+
+
+def _queue_isolation(action: str, agent_id: str, analyst: dict) -> dict:
+    with processStore.connect(DB_PATH) as connection:
+        agent = connection.execute(
+            "SELECT hostname FROM agents WHERE agent_id = ?", (agent_id,)
+        ).fetchone()
+    if agent is None:
+        raise HTTPException(status_code=404, detail="endpoint not found")
+    return _queue_response(action, agent_id, agent["hostname"], analyst)
+
+
+@app.post("/api/agents/{agent_id}/isolate", status_code=201)
+def isolate_agent(agent_id: str, analyst: dict = Depends(get_current_analyst)):
+    return _queue_isolation("isolate_host", agent_id, analyst)
+
+
+@app.post("/api/agents/{agent_id}/release", status_code=201)
+def release_agent(agent_id: str, analyst: dict = Depends(get_current_analyst)):
+    return _queue_isolation("release_host", agent_id, analyst)
+
+
 @app.get("/api/commands/history")
 def list_command_history(_: dict = Depends(get_current_analyst)):
     with sqlite3.connect(DB_PATH) as connection:
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
-            """
+            f"""
                  SELECT command.id, command.filepath, command.action, command.status,
                      command.created_at, command.requested_by,
                      analyst.full_name AS requested_by_name,
                      analyst.email AS requested_by_email,
+                   command.completed_at, command.details,
                    event.filename, event.username, event.filehash,
-                   COALESCE(checks.verdict, 'unknown') AS verdict
+                   COALESCE(agents.hostname, NULLIF(event.device_name, ''), '') AS hostname,
+                   COALESCE(process.verdict, {EFFECTIVE_FILE_VERDICT}) AS verdict
             FROM pending_commands AS command
                  LEFT JOIN analysts AS analyst ON analyst.id = command.requested_by
-            LEFT JOIN file_events AS event ON event.filepath = command.filepath
+            LEFT JOIN agents ON agents.agent_id = command.agent_id
+            LEFT JOIN process_events AS process ON process.process_guid = command.process_guid
+            LEFT JOIN file_events AS event ON event.id = COALESCE(
+                command.event_id,
+                (SELECT MAX(id) FROM file_events WHERE filepath = command.filepath)
+            )
             LEFT JOIN integrity_checks AS checks ON checks.filehash = event.filehash
             ORDER BY command.id DESC
             LIMIT 1000

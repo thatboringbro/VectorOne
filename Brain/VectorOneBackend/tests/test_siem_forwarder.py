@@ -271,7 +271,7 @@ class SIEMEndpointTests(unittest.TestCase):
                         id INTEGER PRIMARY KEY,
                         filename TEXT, filetype TEXT, file_size INTEGER, datecreated TEXT,
                         filehash TEXT, filepath TEXT, device_name TEXT, device_id TEXT,
-                        mitre_context TEXT, rule_matches TEXT
+                        mitre_context TEXT, rule_matches TEXT, verdict TEXT, observed_at TEXT
                     );
                     CREATE TABLE integrity_checks (
                         filehash TEXT, verdict TEXT, virustotal_result TEXT
@@ -280,7 +280,7 @@ class SIEMEndpointTests(unittest.TestCase):
                         7, 'sample.exe', '.exe', 1024, '2026-01-15T12:30:00Z',
                         'abc123', 'C:/lab/sample.exe', 'lab-host', 'agent-01',
                         '{"source":"local_heuristic","techniques":[{"id":"T1059","name":"Command and Scripting Interpreter","tactic":"Execution"}]}',
-                        '[{"type":"yara","rule_name":"TestRule"}]'
+                        '[{"type":"yara","rule_name":"TestRule"}]', NULL, NULL
                     );
                     INSERT INTO integrity_checks VALUES ('abc123', 'malicious', '{}');
                     """
