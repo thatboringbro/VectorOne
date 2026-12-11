@@ -13,3 +13,11 @@ __pycache__/
 Brain/VectorOneBackend/.env
 Brain/logs/
 .vectorone.lock
+
+# Local databases hold analyst accounts and endpoint telemetry: never commit them
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
