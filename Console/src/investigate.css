@@ -1,0 +1,90 @@
+.events-table.process-table { min-width: 1060px; }
+.col-parent, .col-host { width: 130px; }
+.col-state { width: 80px; }
+.process-link { display: block; width: 100%; padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.process-link .file-path { max-width: 100%; }
+
+.tree-panel { margin-bottom: 18px; }
+.tree-notice { margin: 12px 14px 0; }
+.tree-layout { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(300px, 1fr); }
+.tree-scroll { padding: 14px; overflow: auto; max-height: 520px; border-right: 1px solid #30383d; }
+.process-tree ul { margin: 0; padding: 0; list-style: none; }
+.process-tree ul ul { margin-left: 13px; padding-left: 14px; border-left: 1px solid #354148; }
+.process-tree li { padding: 2px 0; }
+.tree-node { display: inline-flex; align-items: center; gap: 7px; padding: 5px 8px; border: 1px solid #303a3f; background: #171d20; color: #8d9a9f; white-space: nowrap; cursor: pointer; }
+.tree-node strong { color: #d6dddf; font-size: 11px; font-weight: 550; }
+.tree-node small { font: 10px var(--mono); }
+.tree-node em { color: #8bb8c6; font: 600 9px var(--mono); }
+.tree-node:hover { border-color: #647178; }
+.tree-node-exited { opacity: .65; }
+.tree-node-suspicious { border-color: #685332; background: #241f17; color: #e8b45e; }
+.tree-node-malicious { border-color: #71393d; background: #29191b; color: #ff6b70; }
+.tree-node-focus { opacity: 1; box-shadow: 0 0 0 1px #8bb8c6; }
+.tree-detail { display: flex; flex-direction: column; align-items: stretch; gap: 10px; min-width: 0; max-height: 520px; padding: 14px; overflow: auto; }
+.tree-detail-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.tree-detail h3, .tree-detail h4 { min-width: 0; margin: 0; overflow-wrap: anywhere; color: #e0e6e8; font-size: 13px; font-weight: 600; }
+.tree-detail h4 { color: #cdd5d7; font-size: 11px; }
+.tree-detail dl { margin: 0; }
+.tree-detail dt { margin-bottom: 3px; color: #7d8a90; font: 600 9px var(--mono); letter-spacing: .5px; }
+.tree-detail dd { margin: 0 0 9px; overflow-wrap: anywhere; color: #bec8cb; font-size: 11px; }
+.tree-detail dd code { color: #b9c9cc; font: 11px/1.5 var(--mono); }
+.tree-kill { align-self: flex-start; }
+.modal-check { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: #c2cbce; font-size: 11px; cursor: pointer; }
+
+.timeline { margin: 0; padding: 4px 14px 14px; list-style: none; }
+.timeline-day { padding: 14px 0 8px; color: #8d9a9f; font: 600 10px var(--mono); letter-spacing: .6px; }
+.timeline-row { display: grid; grid-template-columns: 62px 25px minmax(0, 1fr) auto auto; align-items: start; gap: 10px; padding: 8px 0; border-top: 1px solid #272f33; }
+.timeline-row time { padding-top: 5px; color: #9ba6ab; font: 10px var(--mono); }
+.timeline-icon { width: 25px; height: 25px; display: grid; place-items: center; border: 1px solid #394248; color: #8d9a9f; }
+.timeline-body { display: grid; gap: 4px; min-width: 0; padding-top: 4px; }
+.timeline-body strong { overflow-wrap: anywhere; color: #d6dddf; font-size: 12px; font-weight: 550; }
+.timeline-body code { overflow-wrap: anywhere; color: #93a0a5; font: 10px/1.5 var(--mono); }
+.timeline-body code { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.timeline-body small { color: #7d8a90; font-size: 10px; }
+.timeline-malicious .timeline-icon, .timeline-failed .timeline-icon { border-color: #71393d; background: #29191b; color: #ff6b70; }
+.timeline-suspicious .timeline-icon { border-color: #685332; background: #241f17; color: #e8b45e; }
+.timeline-response .timeline-icon { border-color: #355346; background: #17211c; color: #88cbaa; }
+.timeline-row .verdict-badge { margin-top: 3px; }
+.timeline-open { height: 25px; padding: 0 8px; border: 1px solid #3b5058; background: #172126; color: #9fc4d0; font: 600 9px var(--mono); white-space: nowrap; cursor: pointer; }
+.timeline-open:hover { border-color: #5c8793; color: #d0f0f8; }
+
+.network-status { color: #88cbaa; font: 600 9px var(--mono); text-transform: uppercase; white-space: nowrap; }
+.network-status-isolated { color: #ff777c; }
+.network-status-pending_isolation, .network-status-pending_release { color: #e8b45e; }
+
+/* Fixed layout stops long MITRE, path, and hash values from stretching the table. */
+.table-scroll { position: relative; }
+.events-table { min-width: 1180px; table-layout: fixed; }
+.events-table .col-file { width: auto; }
+.events-table .col-hash { width: 17%; }
+.events-table .col-mitre { width: 190px; }
+.events-table .user-cell, .events-table .time-cell { overflow: hidden; text-overflow: ellipsis; }
+.events-table .file-cell { max-width: none; }
+.events-table .file-path { max-width: 100%; }
+.action-cell .response-status { margin-bottom: 4px; }
+.mitre-groups { display: grid; gap: 8px; min-width: 0; }
+.mitre-group { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 8px; align-items: baseline; }
+.mitre-group-name { color: #8d9a9f; font-size: 10px; }
+.mitre-groups .mitre-badge { overflow-wrap: anywhere; white-space: normal; }
+.mitre-more { justify-self: start; padding: 3px 6px; border: 1px solid #3b484f; background: #1a2226; color: #9fb2ba; font: 600 9px var(--mono); cursor: pointer; }
+.rail { overflow-y: auto; scrollbar-width: none; }
+.rail-item, .brand-mark, .operator-mark { flex: none; }
+.offline-dot { background: #ff5a60; box-shadow: none; }
+.breadcrumb strong { white-space: nowrap; }
+.quarantine-purge-button:disabled, .quarantine-restore-button:disabled { opacity: .4; cursor: not-allowed; }
+.rule-unsupported { color: #e8b45e !important; }
+
+@media (max-width: 900px) {
+  .tree-layout { grid-template-columns: minmax(0, 1fr); }
+  .tree-scroll { border-right: 0; border-bottom: 1px solid #30383d; }
+  .tree-scroll, .tree-detail { max-height: none; }
+  .panel-tools { flex-wrap: wrap; }
+}
+
+@media (max-width: 540px) {
+  .mitre-group { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .timeline-row { grid-template-columns: 56px 25px minmax(0, 1fr); }
+  .timeline-row .verdict-badge, .timeline-row .timeline-open { grid-column: 3; justify-self: start; }
+  .topbar { gap: 8px; }
+  .environment-label { display: none; }
+}
