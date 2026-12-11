@@ -2,6 +2,7 @@
 
     <PropertyGroup>
         <TargetFramework>net8.0</TargetFramework>
+        <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
         <UserSecretsId>dotnet-VectorOne-dc26ea64-0a34-49a7-bbfb-cb35eeb58eaf</UserSecretsId>

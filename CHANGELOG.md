@@ -7,6 +7,7 @@
 - Process monitoring on Windows and Linux, with eight starter Sigma process rules.
 - Process tree and attack timeline views in the Console.
 - Response actions: kill a process, isolate an endpoint, and release it.
+- GNU GPLv3 license.
 - Continuous integration for the Brain, Agent, and Console.
 
 ### Fixed

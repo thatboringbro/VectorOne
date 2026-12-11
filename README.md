@@ -214,6 +214,10 @@ Planned directions for future releases and community contributions:
 
 Contributions that improve portability, detection transparency, safe response workflows, documentation, or tests are welcome. Please open an issue to discuss a larger feature before starting implementation. When contributing, include the steps needed to reproduce behavior and tests for changes where practical.
 
+## License
+
+VectorOne is licensed under the [GNU General Public License v3.0](./LICENSE). You may use, study, change, and share it, including commercially. If you distribute a modified version, you must share its source code under the same license.
+
 ## Contact
 
 You can also reach me via the following social media pages:
