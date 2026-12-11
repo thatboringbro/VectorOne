@@ -104,9 +104,12 @@ The Console's **Send Test Event** control and authenticated `POST /api/siem/test
 - [Node.js LTS](https://nodejs.org/) (includes npm; ensure **Add to PATH** is checked during installation)
 - .NET 8 SDK (v8.0.428)
   - Windows: [Download the x64 installer](https://builds.dotnet.microsoft.com/dotnet/Sdk/8.0.428/dotnet-sdk-8.0.428-win-x64.exe)
-  - Linux / macOS: use the official [Microsoft .NET Install Scripts](https://dotnet.microsoft.com/en-us/download/dotnet/scripts):
+  - Linux / macOS: use the official [Microsoft .NET Install Scripts](https://dotnet.microsoft.com/en-us/download/dotnet/scripts) and add `$HOME/.dotnet` to your `PATH`:
 ```bash
-curl -sSL [https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh](https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh) | bash -s -- --channel 8.0
+curl -sSL https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh | bash -s -- --channel 8.0
+echo 'export DOTNET_ROOT=$HOME/.dotnet' >> ~/.bashrc
+echo 'export PATH=$PATH:$DOTNET_ROOT:$DOTNET_ROOT/tools' >> ~/.bashrc
+source ~/.bashrc
 ```
 - Optional: API credentials for VirusTotal and Abuse.ch MalwareBazaar
 - For safely testing response actions: a disposable VM or test machine with nonessential sample files
