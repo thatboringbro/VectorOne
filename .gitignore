@@ -21,3 +21,11 @@ Brain/logs/
 *.db-journal
 *.sqlite
 *.sqlite3
+
+# Terraform: state can hold secrets, plugins are downloaded, tfvars hold your settings
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan
+crash.log
