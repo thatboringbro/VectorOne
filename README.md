@@ -1,6 +1,7 @@
 # VectorOne
 
-[![Release](https://img.shields.io/badge/release-v1.1.0-blue)](https://github.com/thatboringbro/VectorOne/releases)
+[![Release](https://img.shields.io/badge/release-v1.2.0-blue)](https://github.com/thatboringbro/VectorOne/releases)
+[![CI](https://github.com/thatboringbro/VectorOne/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/thatboringbro/VectorOne/actions/workflows/ci.yml)
 [![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/UI-React-149ECA?logo=react&logoColor=white)](https://react.dev/)
@@ -45,10 +46,10 @@ The Agent skips common partial-download and temporary files, hidden dotfiles, an
 
 ### Data and response flow
 
-1. The Agent detects a new file in a watched directory and reports its path, metadata, device identity, SHA-256 hash, and bounded 256 KB content preview to the Brain.
-2. The Brain evaluates the file preview against local YARA rules and normalized file metadata against Sigma rules, queries configured threat-intelligence providers, enriches MITRE ATT&CK context, stores results in SQLite, and queues ECS-formatted telemetry for any configured SIEM sink.
-3. An authenticated analyst reviews events, explainable rule evidence, active rule packs, and fleet health in the Console.
-4. An analyst can queue a quarantine, restore, or purge action; the Agent polls for it, verifies target safety, executes encrypted isolation or restoration (with temporary watcher suppression on restore), and logs completion back to the audit trail.
+1. The Agent detects a new file in a watched directory and reports its path, metadata, device identity, SHA-256 hash, and bounded 256 KB content preview to the Brain. It also reports process starts and exits with the program path, parent process, command line, and user.
+2. The Brain evaluates the file preview against local YARA rules and file and process telemetry against Sigma rules, queries configured threat-intelligence providers for file hashes, enriches MITRE ATT&CK context, stores results in SQLite, and queues ECS-formatted telemetry for any configured SIEM sink.
+3. An authenticated analyst reviews events, process trees, the attack timeline, explainable rule evidence, active rule packs, and fleet health in the Console.
+4. An analyst can queue a response: quarantine, restore, or purge a file; kill a process; or isolate an endpoint from the network and release it. The Agent polls for the command, verifies target safety (protected system processes and the Agent itself cannot be killed), carries it out, and logs completion back to the audit trail.
 
 Rule packs are shipped under [`Brain/rules/`](./Brain/rules/) and can be reloaded, inspected, or tested directly through the authenticated API and Console.
 
@@ -56,9 +57,17 @@ Rule packs are shipped under [`Brain/rules/`](./Brain/rules/) and can be reloade
 
 ### Process monitoring and response
 
-Process monitoring works without administrator rights, but the Agent needs them to isolate an endpoint and to catch very short-lived programs. Start VectorOne from an administrator terminal to enable both.
+Process monitoring works without administrator rights. The Agent checks the process list every 250 ms, so programs that finish faster than that can be missed. Administrator (or root) rights add two things:
 
-Try it safely: run `powershell -EncodedCommand UwB0AGEAcgB0AC0AUwBsAGUAZQBwACAAOQAwAA==` on Windows. It only sleeps for 90 seconds, but the encoded command is flagged. Open **Processes**, follow the tree, and kill it.
+- **Host isolation** on Windows and Linux, which changes the firewall.
+- **Short-lived programs on Windows**, which the Agent then catches from kernel process events (ETW). Linux always uses the 250 ms check.
+
+Start VectorOne from an administrator terminal (or with `sudo` on Linux) to enable them.
+
+Try it safely: each command below only sleeps for 90 seconds, but its command line matches a detection rule. Open **Processes**, follow the tree, and kill it.
+
+- Windows: `powershell -EncodedCommand UwB0AGEAcgB0AC0AUwBsAGUAZQBwACAAOQAwAA==` (flagged as an encoded PowerShell command)
+- Linux: `bash -c 'sleep 90; true /dev/tcp/127.0.0.1/4444'` (flagged as a reverse shell; it connects nowhere)
 
 If an isolated endpoint loses its Brain, restore its network from an administrator terminal:
 
@@ -157,6 +166,8 @@ python create_analyst.py
 ```
 
 Then sign in to the Console. The Agent connects to `http://127.0.0.1:8000` by default; to use another Brain address, add `VECTORONE_API_URL` with the full telemetry endpoint to `Brain/VectorOneBackend/.env`.
+
+> If you plan to isolate that endpoint, write the Brain's address as an IPv4 address (for example `http://10.0.0.5:8000/api/telemetry`), not a hostname. Isolation blocks DNS, so the Agent refuses to isolate a host whose Brain it could only reach by name.
 
 ### Optional build and test commands
 
