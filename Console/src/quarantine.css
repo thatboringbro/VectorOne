@@ -1,2 +1,328 @@
-.quarantine-table{width:100%;min-width:1180px;border-collapse:collapse;text-align:left}.quarantine-table th{height:31px;padding:0 10px;border-bottom:1px solid #30383d;background:#171c1f;color:#79868c;font:600 9px var(--mono);letter-spacing:.65px;white-space:nowrap}.quarantine-table td{height:55px;padding:6px 10px;border-bottom:1px solid #272f33;vertical-align:middle}.quarantine-file-cell{min-width:250px;max-width:360px}.quarantine-audit-toggle{width:100%;display:flex;align-items:center;gap:7px;padding:0;border:0;background:transparent;text-align:left;color:#87959a;cursor:pointer}.quarantine-audit-toggle>svg{flex:none;transition:transform .14s ease}.quarantine-audit-toggle[aria-expanded=true]>svg{transform:rotate(90deg);color:#d7e0e3}.quarantine-audit-toggle span{min-width:0}.quarantine-audit-toggle strong,.quarantine-audit-toggle small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.quarantine-audit-toggle strong{color:#d6dddf;font-size:11px;font-weight:550}.quarantine-audit-toggle small{margin-top:4px;color:#758288;font:9px var(--mono)}.quarantine-actions{display:flex;align-items:center;justify-content:flex-end;gap:5px}.quarantine-restore-button,.quarantine-purge-button{height:25px;padding:0 7px;display:inline-flex;align-items:center;gap:4px;border:1px solid #3b5058;background:#172126;color:#9fc4d0;font:600 8px var(--mono);letter-spacing:.25px;white-space:nowrap;cursor:pointer}.quarantine-restore-button:hover:not(:disabled){border-color:#5c8793;background:#1d3037;color:#d0f0f8}.quarantine-purge-button{border-color:#694045;background:#28191b;color:#ff8a8e}.quarantine-purge-button:hover:not(:disabled){border-color:#b54e55;background:#472326;color:#ffd0d2}.quarantine-actions button:disabled{opacity:.5;cursor:wait}.quarantine-no-action{color:#69767c;font:8px var(--mono);letter-spacing:.35px}.quarantine-status{max-width:150px;padding:4px 6px;display:inline-flex;align-items:center;border:1px solid #3b464b;background:#171e21;color:#aab5b9;font:600 8px var(--mono);letter-spacing:.35px;text-transform:uppercase;white-space:nowrap}.quarantine-status-isolated,.quarantine-status-restored,.quarantine-status-purged{border-color:#355346;background:#17211c;color:#88cbaa}.quarantine-status-pending_isolation,.quarantine-status-pending_restore,.quarantine-status-pending_purge{border-color:#685332;background:#241f17;color:#e8b45e}.quarantine-status-failed{border-color:#71393d;background:#29191b;color:#ff777c}.quarantine-audit-row>td{height:auto!important;padding:0!important;background:#0f1416}.quarantine-audit{padding:13px 18px 16px 31px;border-top:1px solid #30383d}.quarantine-audit h3{display:flex;align-items:center;gap:9px;margin:0 0 11px;color:#cdd5d7;font-size:11px;font-weight:600}.quarantine-audit h3 span{color:#68777d;font:600 8px var(--mono);letter-spacing:.5px}.quarantine-audit ol{position:relative;display:grid;gap:0;margin:0;padding:0;list-style:none}.quarantine-audit ol:before{position:absolute;top:7px;bottom:8px;left:4px;width:1px;background:#354148;content:""}.quarantine-audit li{position:relative;display:flex;gap:11px;padding:0 0 12px}.quarantine-audit li:last-child{padding-bottom:0}.audit-marker{z-index:1;flex:none;width:9px;height:9px;margin-top:3px;border:2px solid #6da98d;border-radius:50%;background:#101618}.quarantine-audit li>div{min-width:0;display:grid;gap:4px}.quarantine-audit li strong{color:#bfc9cc;font:600 9px var(--mono);letter-spacing:.3px}.quarantine-audit li small{color:#718087;font:8px var(--mono)}.quarantine-audit li code{max-width:100%;overflow-wrap:anywhere;color:#8f9da2;font:8px/1.45 var(--mono)}.quarantine-audit>p{margin:0;color:#77848a;font:9px var(--mono)}.quarantine-restore-icon{border-color:#3b5058;background:#172126;color:#9fc4d0}.quarantine-purge-icon{border-color:#694045;background:#28191b;color:#ff8a8e}.quarantine-confirm-restore,.quarantine-confirm-purge{height:31px;padding:0 10px;display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid #527c88;background:#203840;color:#c5e8f0;font:600 9px var(--mono);letter-spacing:.35px;cursor:pointer}.quarantine-confirm-purge{border-color:#9a4c52;background:#542529;color:#ffd0d2}.quarantine-confirm-restore:hover:not(:disabled){background:#2c4b55}.quarantine-confirm-purge:hover:not(:disabled){background:#71363b}.modal-actions .quarantine-confirm-restore:disabled,.modal-actions .quarantine-confirm-purge:disabled{opacity:.55;cursor:wait}
-@media(max-width:540px){.quarantine-audit{padding:12px}.quarantine-actions{justify-content:flex-start}.quarantine-status{font-size:7px}}
+.quarantine-table {
+  width: 100%;
+  min-width: 960px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.quarantine-table th {
+  height: 40px;
+  padding: 0 14px;
+  background: var(--bg-inset);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.quarantine-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+  font-size: 13px;
+}
+
+.quarantine-table tbody tr:hover {
+  background: var(--bg-surface-hover);
+}
+
+.quarantine-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.quarantine-table th:nth-child(2) { width: 130px; }
+.quarantine-table th:nth-child(3) { width: 15%; }
+.quarantine-table th:nth-child(4) { width: 172px; }
+.quarantine-table th:nth-child(5) { width: 158px; }
+.quarantine-table th:nth-child(6) { width: 200px; }
+
+.quarantine-table .fleet-hostname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quarantine-audit-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.quarantine-audit-toggle > svg {
+  flex: none;
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.quarantine-audit-toggle[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+  color: var(--accent-hover);
+}
+
+.quarantine-audit-toggle span {
+  min-width: 0;
+}
+
+.quarantine-audit-toggle strong,
+.quarantine-audit-toggle small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quarantine-audit-toggle strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.quarantine-audit-toggle small {
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.quarantine-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.quarantine-actions button + button {
+  margin-left: 6px;
+}
+
+.quarantine-restore-button,
+.quarantine-purge-button {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.quarantine-restore-button {
+  border: 1px solid var(--info-border);
+  background: var(--info-soft);
+  color: var(--accent-text);
+}
+
+.quarantine-restore-button:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: var(--accent-hover);
+  color: #dbeafe;
+}
+
+.quarantine-purge-button {
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.quarantine-purge-button:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: var(--danger);
+  color: #fecaca;
+}
+
+.quarantine-purge-button:disabled,
+.quarantine-restore-button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.quarantine-no-action {
+  color: var(--text-subtle);
+  font-size: 12px;
+}
+
+.quarantine-status {
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--neutral-border);
+  background: var(--neutral-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.quarantine-status-isolated,
+.quarantine-status-restored,
+.quarantine-status-purged {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.quarantine-status-pending_isolation,
+.quarantine-status-pending_restore,
+.quarantine-status-pending_purge {
+  border-color: var(--warning-border);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.quarantine-status-failed {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.quarantine-audit-row > td {
+  height: auto !important;
+  padding: 0 !important;
+  background: var(--bg-inset);
+}
+
+.quarantine-audit {
+  padding: 18px 22px 20px 36px;
+}
+
+.quarantine-audit h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.quarantine-audit h3 span {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.quarantine-audit ol {
+  position: relative;
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quarantine-audit ol::before {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 4px;
+  width: 1px;
+  background: var(--border-strong);
+  content: '';
+}
+
+.quarantine-audit li {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  padding-bottom: 14px;
+}
+
+.quarantine-audit li:last-child {
+  padding-bottom: 0;
+}
+
+.audit-marker {
+  z-index: 1;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-top: 5px;
+  border: 2px solid var(--success);
+  border-radius: var(--radius-pill);
+  background: var(--bg-inset);
+}
+
+.quarantine-audit li > div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.quarantine-audit li strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  text-transform: capitalize;
+}
+
+.quarantine-audit li small {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.quarantine-audit li code {
+  margin-top: 2px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.quarantine-audit > p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.quarantine-restore-icon {
+  border-color: var(--info-border);
+  background: var(--info-soft);
+  color: var(--accent-hover);
+}
+
+.quarantine-purge-icon {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.quarantine-confirm-restore,
+.quarantine-confirm-purge {
+  color: #ffffff;
+}
+
+.quarantine-confirm-restore {
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  background: var(--accent);
+}
+
+.quarantine-confirm-restore:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.quarantine-confirm-purge {
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  background: var(--danger-solid);
+}
+
+.quarantine-confirm-purge:hover:not(:disabled) {
+  background: var(--danger-solid-hover);
+}
+
+@media (max-width: 560px) {
+  .quarantine-audit {
+    padding: 14px 16px;
+  }
+}
