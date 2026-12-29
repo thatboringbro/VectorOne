@@ -1,0 +1,21 @@
+#cloud-config
+# Runs once, on the Brain VM's first boot. It is a Terraform template:
+# ${admin_username}, ${repo_url} and ${repo_branch} are filled in by templatefile().
+# Watch it from the VM with:  cloud-init status --wait
+# Full log:                   /var/log/cloud-init-output.log
+
+package_update: true
+package_upgrade: true
+
+packages:
+  - git
+  - python3-venv   # configure.py builds the Brain's virtual environment
+  - python3-pip
+  - dotnet-sdk-8.0 # the Agent (.NET 8), straight from Ubuntu's archive
+
+runcmd:
+  # Node.js 22 for the Console (Vite 8 needs Node 20.19+; Ubuntu ships 18).
+  - snap wait system seed.loaded
+  - snap install node --classic --channel=22/stable
+  # Clone the branch under test into the admin user's home.
+  - sudo -u ${admin_username} git clone --branch ${repo_branch} ${repo_url} /home/${admin_username}/VectorOne
