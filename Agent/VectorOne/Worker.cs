@@ -269,7 +269,7 @@ public class Worker : BackgroundService
                 var json = JsonSerializer.Serialize(new
                 {
                     filename = fileInfo.Name,
-                    username = Environment.UserName,
+                    username = FileOwner.Read(fileInfo.FullName),
                     filetype = fileInfo.Extension,
                     datecreated = fileInfo.CreationTimeUtc.ToString("o"),
                     observed_at = DateTime.UtcNow.ToString("o"),

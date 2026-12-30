@@ -67,7 +67,7 @@ public sealed class LinuxProcessSource : IProcessSource
         return uid is null ? string.Empty : _userNames.Value.GetValueOrDefault(uid, uid);
     }
 
-    private static Dictionary<string, string> ReadUserNames()
+    internal static Dictionary<string, string> ReadUserNames()
     {
         var names = new Dictionary<string, string>();
         foreach (var line in TryRead(() => File.ReadAllLines("/etc/passwd")) ?? [])

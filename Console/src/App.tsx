@@ -346,7 +346,7 @@ function Dashboard({ token, analyst, onSignOut }: { token: string; analyst: Anal
       })
       const result = await response.json()
       if (!response.ok) throw new Error(result.detail || `Server returned HTTP ${response.status}`)
-      setNotice({ tone: 'success', text: `Isolation request #${result.id} queued for the encrypted quarantine vault.` })
+      setNotice({ tone: 'success', text: `Quarantine request #${result.id} queued. The Agent will move the file into its encrypted vault.` })
       setQuarantineTarget(null)
       void loadEvents()
     } catch (queueError) {
@@ -615,8 +615,8 @@ function Dashboard({ token, analyst, onSignOut }: { token: string; analyst: Anal
                             </td>
                             <td><MitreBadges context={event.mitre_context} compact /></td>
                             <td className="hash-cell" title={event.filehash}>{event.filehash}</td>
-                            <td className="user-cell" title={`${event.username} on ${event.device_name}`}>
-                              <span className="user-primary">{event.username}</span>
+                            <td className="user-cell" title={`${event.username || 'Unknown user'} on ${event.device_name}`}>
+                              <span className="user-primary">{event.username || 'Unknown user'}</span>
                               <span className="file-path">{event.device_name}</span>
                             </td>
                             <td className="time-cell">{formatTime(event.last_seen_at || event.datecreated)}</td>
@@ -963,7 +963,7 @@ function SIEMPanel({ token }: { token: string }) {
               <div className="siem-config-card">
                 <span>Target endpoint</span>
                 <strong title={status.endpoint_url || 'No endpoint configured'}>{status.endpoint_url || 'Not configured'}</strong>
-                <small>{status.enabled ? 'Enabled' : 'Disabled'} · TLS verification {status.verify_tls ? 'on' : 'off'}</small>
+                <small>{status.enabled ? 'Enabled' : 'Disabled'}{status.endpoint_url && ` · ${describeTransport(status)}`}</small>
               </div>
               {status.type === 'splunk_hec' && (
                 <div className="siem-config-card">
@@ -980,7 +980,7 @@ function SIEMPanel({ token }: { token: string }) {
               </div>
             )}
             <div className="siem-metrics">
-              <div><span>Queued</span><strong>{status.total_queued}</strong></div>
+              <div><span>Total queued</span><strong>{status.total_queued}</strong></div>
               <div><span>Sent</span><strong>{status.total_sent}</strong></div>
               <div><span>Failed</span><strong>{status.total_failed}</strong></div>
               <div><span>Last sent</span><strong className="siem-metric-date">{status.last_sent_at ? new Date(status.last_sent_at).toLocaleString() : 'Never'}</strong></div>
@@ -1885,6 +1885,12 @@ function LoginPage({ onSignIn }: { onSignIn: (email: string, password: string) =
       </section>
     </main>
   )
+}
+
+// TLS verification only means something when the SIEM is reached over HTTPS.
+function describeTransport(status: SIEMStatus) {
+  if (!status.endpoint_url.toLowerCase().startsWith('https://')) return 'Not encrypted'
+  return `TLS verification ${status.verify_tls ? 'on' : 'off'}`
 }
 
 const RESPONSE_LABELS: Record<string, string> = {

@@ -33,6 +33,11 @@ Invoke-Checked { icacls $envFile /inheritance:r /grant '*S-1-5-32-544:F' '*S-1-5
 
 Invoke-Checked { & "$dotnetDir\dotnet.exe" publish "$repo\Agent\VectorOne\VectorOne.csproj" -c Release -o "$repo\publish" --nologo }
 
+# Azure creates the admin user by renaming the built-in Administrator during first
+# boot. Task Scheduler still remembers the old name and would reject the login
+# ("The user name or password is incorrect") until it is restarted.
+Restart-Service Schedule -Force -WarningAction SilentlyContinue
+
 # Runs as the admin user, not SYSTEM: the Agent watches that user's folders, and
 # its quarantine key can only be read by the account that created it.
 $action = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c $repo\publish\VectorOne.exe >> C:\VectorOne-agent.log 2>&1" -WorkingDirectory $repo

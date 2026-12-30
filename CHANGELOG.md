@@ -21,6 +21,7 @@
 - Events were lost while the Brain was unavailable.
 - File contents were written to the Agent log.
 - A restore command could write outside the watched folders.
+- File events named the account running the Agent instead of the file's owner.
 
 **Brain**
 
@@ -35,6 +36,7 @@
 - A brief network failure signed the analyst out, while an expired session did not.
 - Response history never counted completed actions.
 - "Brain link active" was shown even when the Brain was unreachable.
+- The SIEM page claimed TLS verification for unencrypted connections and showed two conflicting queue counts.
 
 **Launcher and tests**
 

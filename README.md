@@ -15,7 +15,7 @@ Many security labs teach log analysis well, but stop short of showing how endpoi
 > “The community progresses when elders plant trees whose shade they won't sit under.”
 
 
-![VectorOne Homepage](/img/vectorone_homepage.png)
+![VectorOne Console listing detections from a Windows and a Linux endpoint](/img/v2/console_detections.png)
 
 
 ## What VectorOne does
@@ -53,7 +53,13 @@ The Agent skips common partial-download and temporary files, hidden dotfiles, an
 
 Rule packs are shipped under [`Brain/rules/`](./Brain/rules/) and can be reloaded, inspected, or tested directly through the authenticated API and Console.
 
-![VectorOne Detection & Response](/img/vectorone_detection_page.png)
+**Investigate:** each detection shows the endpoint, file hash, MITRE ATT&CK techniques, and the exact rule that matched. Threat-intelligence lookups are optional; here the EICAR test file is caught by a local YARA rule alone.
+
+![Detection details for the EICAR test file with the matching YARA rule](/img/v2/console_detection_details.png)
+
+**Respond:** the analyst approves the quarantine, and the Agent moves the file into its encrypted vault.
+
+![Detection list with the EICAR file on the Windows endpoint isolated](/img/v2/console_detection_isolated.png)
 
 ### Process monitoring and response
 
@@ -123,6 +129,10 @@ The Console's **Send Test Event** control and authenticated `POST /api/siem/test
   "vectorone": { "event_id": 42, "verdict": "malicious", "vt_stats": {}, "quarantine_id": null, "rule_matches": [] }
 }
 ```
+
+Both EICAR detections from the screenshots above, received by Wazuh over syslog in the [Azure test lab](./infra/lab/README.md):
+
+![Wazuh showing the VectorOne detections from both endpoints](/img/v2/wazuh_siem_logs.png)
 
 ## Quick start
 
