@@ -17,12 +17,39 @@ output "brain_private_ip" {
   value       = azurerm_network_interface.brain.private_ip_address
 }
 
-output "ssh_brain" {
-  description = "Log in to the Brain VM."
-  value       = "ssh -i ~/.ssh/vectorone_lab ${var.admin_username}@${azurerm_public_ip.brain.ip_address}"
+locals {
+  ssh_key = trimsuffix(var.ssh_public_key_path, ".pub")
+  brain   = "${var.admin_username}@${azurerm_public_ip.brain.ip_address}"
 }
 
-output "ssh_tunnel_console" {
-  description = "Run this, then open http://localhost:5173 in your browser."
-  value       = "ssh -i ~/.ssh/vectorone_lab -N -L 5173:127.0.0.1:5173 -L 8000:127.0.0.1:8000 ${var.admin_username}@${azurerm_public_ip.brain.ip_address}"
+output "ssh_brain" {
+  description = "Log in to the Brain VM. Then `sudo lab-check` tests the whole lab."
+  value       = "ssh -i ${local.ssh_key} ${local.brain}"
+}
+
+output "ssh_linux_agent" {
+  description = "Log in to the Linux endpoint."
+  value       = "ssh -i ${local.ssh_key} ${var.admin_username}@${azurerm_public_ip.agent["linux"].ip_address}"
+}
+
+output "ssh_tunnel" {
+  description = "Keep this running, then open the Console at http://localhost:5173, Wazuh at https://localhost:8443, and remote desktop to localhost:33389."
+  value       = "ssh -i ${local.ssh_key} -N -L 5173:localhost:5173 -L 8000:127.0.0.1:8000 -L 8443:127.0.0.1:443 -L 33389:${var.windows_agent_private_ip}:3389 ${local.brain}"
+}
+
+output "console_login" {
+  value = var.analyst_email
+}
+
+# Hidden in normal output. Print one with, for example:
+#   terraform output -raw console_password
+output "console_password" {
+  value     = random_password.analyst.result
+  sensitive = true
+}
+
+output "windows_password" {
+  description = "Remote desktop password for the Windows endpoint. The user name is admin_username."
+  value       = random_password.windows_admin.result
+  sensitive   = true
 }

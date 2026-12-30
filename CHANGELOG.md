@@ -9,6 +9,8 @@
 - Response actions: kill a process, isolate an endpoint, and release it.
 - GNU GPLv3 license.
 - Continuous integration for the Brain, Agent, and Console.
+- `vector_one.py start --only` runs selected components, and `--brain-host` lets the Brain accept Agents on other machines.
+- Terraform test lab in Azure with a Windows and a Linux endpoint and Wazuh.
 
 ### Fixed
 

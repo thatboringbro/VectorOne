@@ -1,0 +1,47 @@
+# Sets up the Windows endpoint. Terraform fills in the placeholders and waits for
+# this script, so a failure shows up in `terraform apply`. Log: C:\VectorOne-setup.log
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'  # the progress bar makes downloads very slow
+Start-Transcript -Path C:\VectorOne-setup.log -Append | Out-Null
+
+function Invoke-Checked([scriptblock]$Command) {
+    & $Command
+    if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE" }
+}
+
+# The image's partition is smaller than the disk we asked for.
+$largest = (Get-PartitionSupportedSize -DriveLetter C).SizeMax
+if ($largest -gt (Get-Partition -DriveLetter C).Size) { Resize-Partition -DriveLetter C -Size $largest }
+
+# .NET 8 SDK
+$dotnetDir = 'C:\Program Files\dotnet'
+Invoke-WebRequest -UseBasicParsing https://dot.net/v1/dotnet-install.ps1 -OutFile C:\dotnet-install.ps1
+& C:\dotnet-install.ps1 -Channel 8.0 -InstallDir $dotnetDir
+$env:DOTNET_CLI_HOME = 'C:\Windows\Temp\dotnet-cli'
+
+# The code, as a zip so git is not needed.
+$repo = 'C:\VectorOne'
+Remove-Item C:\source, C:\source.zip -Recurse -Force -ErrorAction SilentlyContinue
+Invoke-WebRequest -UseBasicParsing '${archive_url}' -OutFile C:\source.zip
+Expand-Archive C:\source.zip C:\source
+if (-not (Test-Path $repo)) { Move-Item (Get-ChildItem C:\source -Directory | Select-Object -First 1).FullName $repo }
+
+$settings = @('VECTORONE_AGENT_TOKEN=${agent_token}', 'VECTORONE_API_URL=http://${brain_ip}:8000/api/telemetry')
+$envFile = "$repo\Brain\VectorOneBackend\.env"
+Set-Content $envFile $settings -Encoding ascii
+Invoke-Checked { icacls $envFile /inheritance:r /grant '*S-1-5-32-544:F' '*S-1-5-18:F' }
+
+Invoke-Checked { & "$dotnetDir\dotnet.exe" publish "$repo\Agent\VectorOne\VectorOne.csproj" -c Release -o "$repo\publish" --nologo }
+
+# Runs as the admin user, not SYSTEM: the Agent watches that user's folders, and
+# its quarantine key can only be read by the account that created it.
+$action = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c $repo\publish\VectorOne.exe >> C:\VectorOne-agent.log 2>&1" -WorkingDirectory $repo
+$options = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName 'VectorOne Agent' -Action $action -Settings $options -Force `
+    -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+    -User "$env:COMPUTERNAME\${admin_username}" -Password '${admin_password}' -RunLevel Highest | Out-Null
+Start-ScheduledTask -TaskName 'VectorOne Agent'
+
+Start-Sleep -Seconds 15
+if (-not (Get-Process VectorOne -ErrorAction SilentlyContinue)) { throw 'The Agent did not stay running. See C:\VectorOne-agent.log' }
+Stop-Transcript | Out-Null

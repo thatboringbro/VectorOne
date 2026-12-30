@@ -10,6 +10,11 @@ terraform {
       source  = "hashicorp/azurerm"
       version = "~> 4.0" # any 4.x, never a breaking 5.0 by surprise
     }
+    # Generates the lab's passwords, so none are written in the code.
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.6"
+    }
   }
 }
 
@@ -20,8 +25,7 @@ provider "azurerm" {
   # Before Azure lets you create VMs, networks or disks, each service
   # ("resource provider") must be switched on for the subscription.
   # "core" tells Terraform to register the essential ones (Compute, Network,
-  # Storage, ...) automatically on the first run. That is the registration
-  # step we talked about.
+  # Storage, ...) automatically on the first run.
   resource_provider_registrations = "core"
 
   # Which subscription to use is read from the ARM_SUBSCRIPTION_ID environment

@@ -17,6 +17,8 @@ CONSOLE = ROOT / "Console"
 AGENT_PROJECT = ROOT / "Agent" / "VectorOne" / "VectorOne.csproj"
 VENV_PYTHON = BACKEND / ("venv/Scripts/python.exe" if os.name == "nt" else "venv/bin/python")
 SHUTDOWN_TIMEOUT = 5
+COMPONENTS = ("brain", "console", "agent")
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
 
 
 def has_analyst_accounts() -> bool:
@@ -162,7 +164,21 @@ def terminate_child(process: subprocess.Popen, name: str) -> None:
     print(f"Stopped {name} (PID {process.pid}).")
 
 
-def start() -> int:
+def build_commands(components: list[str], brain_host: str) -> list[tuple[str, list[str], Path]]:
+    """Returns the name, command, and working directory of each requested component."""
+    commands = []
+    if "brain" in components:
+        uvicorn = [str(VENV_PYTHON), "-m", "uvicorn", "main:app", "--host", brain_host, "--port", "8000"]
+        commands.append(("Brain", uvicorn, BACKEND))
+    if "console" in components:
+        commands.append(("Console", [shutil.which("npm") or "npm", "run", "dev"], CONSOLE))
+    if "agent" in components:
+        dotnet = [shutil.which("dotnet") or "dotnet", "run", "--project", str(AGENT_PROJECT)]
+        commands.append(("Agent", dotnet, ROOT))
+    return commands
+
+
+def start(components: list[str], brain_host: str) -> int:
     if LOCK_FILE.exists():
         try:
             stale = not any(process_is_running(pid) for pid in read_lock().values())
@@ -175,7 +191,7 @@ def start() -> int:
         LOCK_FILE.unlink(missing_ok=True)
 
     try:
-        if not has_analyst_accounts():
+        if "brain" in components and not has_analyst_accounts():
             print(
                 "Reminder: no analyst accounts found. Create one with `python configure.py` "
                 "or `python Brain/VectorOneBackend/create_analyst.py` before signing in to the Console."
@@ -184,18 +200,15 @@ def start() -> int:
         print(f"Could not check for analyst accounts: {error}", file=sys.stderr)
         return 1
 
-    npm = shutil.which("npm")
-    dotnet = shutil.which("dotnet")
-    if npm is None or dotnet is None:
-        missing = [name for name, path in (("npm", npm), ("dotnet", dotnet)) if path is None]
+    required = {"console": "npm", "agent": "dotnet"}
+    missing = [tool for name, tool in required.items() if name in components and shutil.which(tool) is None]
+    if missing:
         print(f"Required command not found: {', '.join(missing)}.", file=sys.stderr)
         return 1
+    if "brain" in components and brain_host not in LOOPBACK_HOSTS:
+        print(f"Warning: the Brain accepts unencrypted connections from other machines on {brain_host}:8000.")
 
-    commands = [
-        ("Brain", [str(VENV_PYTHON), "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000"], BACKEND),
-        ("Console", [npm, "run", "dev"], CONSOLE),
-        ("Agent", [dotnet, "run", "--project", str(AGENT_PROJECT)], ROOT),
-    ]
+    commands = build_commands(components, brain_host)
     processes: dict[str, subprocess.Popen] = {}
     lock_created = False
     try:
@@ -280,8 +293,23 @@ def status() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Manage the VectorOne platform.")
     parser.add_argument("command", choices=("start", "stop", "status"))
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        choices=COMPONENTS,
+        default=list(COMPONENTS),
+        metavar="COMPONENT",
+        help="start only these components: brain, console, agent (default: all)",
+    )
+    parser.add_argument(
+        "--brain-host",
+        default="127.0.0.1",
+        help="address the Brain listens on; use 0.0.0.0 to accept Agents on other machines (default: 127.0.0.1)",
+    )
     args = parser.parse_args()
-    return {"start": start, "stop": stop, "status": status}[args.command]()
+    if args.command == "start":
+        return start(args.only, args.brain_host)
+    return {"stop": stop, "status": status}[args.command]()
 
 
 if __name__ == "__main__":

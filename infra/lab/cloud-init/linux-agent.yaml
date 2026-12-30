@@ -1,0 +1,28 @@
+#cloud-config
+# Runs once, on the Linux endpoint's first boot. Filled in by agents.tf.
+
+package_update: true
+package_upgrade: true
+
+packages:
+  - git
+  - dotnet-sdk-8.0 # the Agent (.NET 8), straight from Ubuntu's archive
+  - iptables       # host isolation
+
+# The VM has 1 GB of memory: enough to run the Agent, but building it needs more.
+swap:
+  filename: /swapfile
+  size: 2G
+
+write_files:
+  - path: /etc/vectorone-lab.env
+    permissions: "0600"
+    encoding: b64
+    content: ${settings}
+  - path: /opt/vectorone-lab/linux-agent-setup.sh
+    permissions: "0755"
+    encoding: b64
+    content: ${setup_script}
+
+runcmd:
+  - /opt/vectorone-lab/linux-agent-setup.sh

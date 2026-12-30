@@ -2,7 +2,8 @@
 #
 #   Internet ──(only your IPs, only port 22)──► NSG ──► subnet 10.10.1.0/24
 #                                                        ├── brain-vm 10.10.1.10
-#                                                        └── endpoints (later)
+#                                                        ├── windows-agent 10.10.1.20
+#                                                        └── linux-agent 10.10.1.21
 #
 # Machines inside the subnet can talk to each other freely (Azure allows traffic
 # within a virtual network by default), which is how Agents will reach the Brain.
@@ -46,8 +47,9 @@ resource "azurerm_network_security_group" "lab" {
     destination_address_prefix = "*"
   }
 
-  # The Console (5173) and Brain API (8000) are NOT opened: you reach them through
-  # an SSH tunnel (see the outputs), so they never face the internet.
+  # The Console (5173), Brain API (8000), Wazuh (443) and Windows remote desktop
+  # (3389) are NOT opened: you reach them through an SSH tunnel (see the outputs),
+  # so they never face the internet.
 }
 
 # Attach the firewall to the subnet, so it protects every VM in it.

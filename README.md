@@ -158,6 +158,15 @@ python vector_one.py start
 
 The controller launches the Brain, Console, and Agent together. Press Ctrl+C or run `python vector_one.py stop` when done. The Console URL is typically [http://localhost:5173](http://localhost:5173), and the Brain API documentation is at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
+To spread the components over several machines, choose what each one runs. `0.0.0.0` makes the Brain accept unencrypted connections from other machines, so use it only on a trusted private network:
+
+```bash
+python vector_one.py start --only brain console --brain-host 0.0.0.0
+python vector_one.py start --only agent
+```
+
+[infra/lab](infra/lab/README.md) builds such a setup in Azure, with a Windows and a Linux endpoint and Wazuh.
+
 If you skip the prompted analyst setup during `python configure.py`, you can create one later from another terminal while the platform is running:
 
 ```bash

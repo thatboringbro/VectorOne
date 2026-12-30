@@ -1,4 +1,4 @@
-# The Brain VM: Ubuntu running the Brain, the Console and a Linux Agent.
+# The Brain VM: Ubuntu running the Brain, the Console and (optionally) Wazuh.
 # Notice how blocks refer to each other (azurerm_subnet.lab.id, ...). Terraform
 # reads those references to work out the order to create things in.
 
@@ -48,7 +48,8 @@ resource "azurerm_linux_virtual_machine" "brain" {
 
   os_disk {
     caching              = "ReadWrite"
-    storage_account_type = "StandardSSD_LRS" # cheap, but fast enough for npm/dotnet builds
+    storage_account_type = "StandardSSD_LRS" # cheap, but fast enough for npm and Wazuh
+    disk_size_gb         = 64                # Wazuh's packages and indexes need more than the default 30
   }
 
   # Which OS image to start from: Ubuntu 24.04 LTS, latest patch.
@@ -60,12 +61,30 @@ resource "azurerm_linux_virtual_machine" "brain" {
   }
 
   # cloud-init: a script the VM runs on its first boot. templatefile() fills the
-  # ${...} placeholders in the file. It installs the tools and clones the repo.
-  # It holds NO secrets: custom_data is stored in plain text in Terraform's state.
+  # placeholders in the file. It installs everything and starts it.
+  # It carries the lab's generated passwords (secrets.tf). They are also in
+  # Terraform's state in plain text, which is why state is ignored by git. Never put
+  # a real secret, such as your VirusTotal key, here: add those on the VM.
+  # Changing anything in here makes Terraform rebuild the VM.
   custom_data = base64encode(templatefile("${path.module}/cloud-init/brain.yaml", {
-    admin_username = var.admin_username
-    repo_url       = var.repo_url
-    repo_branch    = var.repo_branch
+    settings = base64encode(join("", [for name, value in {
+      ADMIN_USER       = var.admin_username
+      REPO_URL         = var.repo_url
+      REPO_BRANCH      = var.repo_branch
+      AGENT_TOKEN      = random_password.agent_token.result
+      ANALYST_EMAIL    = var.analyst_email
+      ANALYST_PASSWORD = random_password.analyst.result
+      ENABLE_WAZUH     = var.enable_wazuh
+      WAZUH_VERSION    = var.wazuh_version
+    } : "${name}='${value}'\n"]))
+    files = {
+      "/opt/vectorone-lab/brain-setup.sh"         = local.lab_files["scripts/brain-setup.sh"]
+      "/opt/vectorone-lab/wazuh-setup.sh"         = local.lab_files["scripts/wazuh-setup.sh"]
+      "/opt/vectorone-lab/vectorone_decoders.xml" = local.lab_files["wazuh/vectorone_decoders.xml"]
+      "/opt/vectorone-lab/vectorone_rules.xml"    = local.lab_files["wazuh/vectorone_rules.xml"]
+      "/opt/vectorone-lab/patch_pipeline.py"      = local.lab_files["wazuh/patch_pipeline.py"]
+      "/usr/local/bin/lab-check"                  = local.lab_files["scripts/lab-check.sh"]
+    }
   }))
 
   # Enables the serial console in the portal: a way in even when the network is

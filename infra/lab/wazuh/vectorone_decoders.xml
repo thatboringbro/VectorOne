@@ -1,0 +1,15 @@
+<!--
+  VectorOne sends RFC 5424 syslog with an ECS JSON document as the message:
+    1 2026-01-01T10:00:00Z HOST vectorone - - - {"@timestamp": ...}
+  (Wazuh has already removed the leading <134>.) The child must repeat the
+  prematch: Wazuh ignores the plugin's offset on a child without one.
+-->
+<decoder name="vectorone">
+  <prematch>^1 \S+ \S+ vectorone - - - </prematch>
+</decoder>
+
+<decoder name="vectorone_json">
+  <parent>vectorone</parent>
+  <prematch>^1 \S+ \S+ vectorone - - - </prematch>
+  <plugin_decoder offset="after_prematch">JSON_Decoder</plugin_decoder>
+</decoder>
