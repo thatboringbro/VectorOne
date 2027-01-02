@@ -33,7 +33,7 @@ import {
   X,
 } from 'lucide-react'
 import { apiFetch, apiJson, formatTime, SESSION_EXPIRED } from './api'
-import { ProcessesPanel, TimelinePanel } from './investigate'
+import { AntivirusPanel, ProcessesPanel, TimelinePanel } from './investigate'
 import { BrandMark, ConfirmModal, ErrorBoundary, MitreBadges, ModalError, NoticeBar, RuleMatchList, ThemeToggle, VerdictBadge, type AgentRecord, type MitreContext, type Notice, type RuleMatch } from './shared'
 import { useEscape } from './useEscape'
 import './App.css'
@@ -53,6 +53,7 @@ type RuleDefinition = {
   severity: string
   level?: string
   description: string
+  author?: string
   tags: string[]
   source_file: string
   raw_content: string
@@ -239,7 +240,8 @@ function App() {
 const VIEWS = {
   events: { icon: Activity, group: 'Monitor', title: 'Detection events', subtitle: 'File activity observed by registered endpoint agents' },
   processes: { icon: Cpu, group: 'Monitor', title: 'Processes', subtitle: 'Inspect running programs, parent trees, and command lines' },
-  timeline: { icon: ListTree, group: 'Monitor', title: 'Attack timeline', subtitle: 'File, process, and response activity in chronological order' },
+  antivirus: { icon: ShieldCheck, group: 'Monitor', title: 'Antivirus alerts', subtitle: 'Threats found by Microsoft Defender on Windows endpoints, and what it did about them' },
+  timeline: { icon: ListTree, group: 'Monitor', title: 'Attack timeline', subtitle: 'File, process, antivirus, and response activity in chronological order' },
   endpoints: { icon: HardDrive, group: 'Manage', title: 'Endpoints', subtitle: 'Connection health and network isolation for registered agents' },
   quarantine: { icon: Archive, group: 'Manage', title: 'Quarantine vault', subtitle: 'Encrypted artifacts and analyst-controlled recovery actions' },
   history: { icon: History, group: 'Manage', title: 'Response history', subtitle: 'Audit log of analyst-issued containment and recovery actions' },
@@ -250,7 +252,7 @@ const VIEWS = {
 type ViewName = keyof typeof VIEWS
 
 const NAV_GROUPS: { label: string; items: ViewName[] }[] = [
-  { label: 'Monitor', items: ['events', 'processes', 'timeline'] },
+  { label: 'Monitor', items: ['events', 'processes', 'antivirus', 'timeline'] },
   { label: 'Manage', items: ['endpoints', 'quarantine', 'history'] },
   { label: 'Configure', items: ['rules', 'siem'] },
 ]
@@ -655,6 +657,8 @@ function Dashboard({ token, analyst, onSignOut }: { token: string; analyst: Anal
               </section>
             ) : activeView === 'processes' ? (
               <ProcessesPanel token={token} selectedGuid={selectedProcess} onSelect={setSelectedProcess} />
+            ) : activeView === 'antivirus' ? (
+              <AntivirusPanel token={token} />
             ) : activeView === 'timeline' ? (
               <TimelinePanel token={token} onOpenProcess={(guid) => { setSelectedProcess(guid); setActiveView('processes') }} />
             ) : activeView === 'endpoints' ? (
@@ -1007,12 +1011,18 @@ function SIEMPanel({ token }: { token: string }) {
   )
 }
 
+const RULES_PER_PAGE = 60
+
 function RulesPanel({ token }: { token: string }) {
   const [catalog, setCatalog] = useState<RuleCatalog | null>(null)
   const [loading, setLoading] = useState(true)
   const [reloading, setReloading] = useState(false)
   const [error, setError] = useState('')
   const [selectedRule, setSelectedRule] = useState<RuleDefinition | null>(null)
+  const [query, setQuery] = useState('')
+  const [typeFilter, setTypeFilter] = useState('all')
+  const [severityFilter, setSeverityFilter] = useState('all')
+  const [visibleCount, setVisibleCount] = useState(RULES_PER_PAGE)
 
   const loadRules = useCallback(async () => {
     try {
@@ -1053,6 +1063,16 @@ function RulesPanel({ token }: { token: string }) {
   }
 
   const rules = catalog?.rules || []
+  const inactiveCount = rules.filter((rule) => rule.unsupported_reason).length
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const matching = rules.filter((rule) => {
+    if (typeFilter !== 'all' && rule.type !== typeFilter) return false
+    if (severityFilter === 'inactive' ? !rule.unsupported_reason : severityFilter !== 'all' && rule.severity !== severityFilter) return false
+    const searchable = `${rule.title} ${rule.name} ${rule.description} ${rule.author || ''} ${rule.tags.join(' ')} ${rule.source_file}`.toLowerCase()
+    return words.every((word) => searchable.includes(word))
+  })
+  const visible = matching.slice(0, visibleCount)
+  const resetPage = () => setVisibleCount(RULES_PER_PAGE)
   return (
     <>
       {error && (
@@ -1065,12 +1085,41 @@ function RulesPanel({ token }: { token: string }) {
         <div className="panel-header">
           <div className="panel-title">
             <h2>Active rule pack</h2>
-            <span className="result-count">{rules.length}</span>
+            <span className="result-count">{rules.length - inactiveCount}</span>
           </div>
-          <button className="rules-reload" onClick={() => void reloadRules()} disabled={reloading}>
-            {reloading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}
-            {reloading ? 'Reloading…' : 'Reload rules'}
-          </button>
+          <div className="panel-tools">
+            <label className="search-control">
+              <Search size={15} />
+              <span className="sr-only">Search rules</span>
+              <input value={query} onChange={(event) => { setQuery(event.target.value); resetPage() }} placeholder="Search name, technique, author…" />
+              <kbd>/</kbd>
+            </label>
+            <label className="filter-control">
+              <ListFilter size={14} />
+              <span className="sr-only">Filter by rule type</span>
+              <select value={typeFilter} onChange={(event) => { setTypeFilter(event.target.value); resetPage() }}>
+                <option value="all">All types</option>
+                <option value="SIGMA">Sigma</option>
+                <option value="YARA">YARA</option>
+              </select>
+            </label>
+            <label className="filter-control">
+              <Filter size={14} />
+              <span className="sr-only">Filter by severity</span>
+              <select value={severityFilter} onChange={(event) => { setSeverityFilter(event.target.value); resetPage() }}>
+                <option value="all">All severities</option>
+                <option value="critical">Critical</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+                <option value="inactive">Not active</option>
+              </select>
+            </label>
+            <button className="rules-reload" onClick={() => void reloadRules()} disabled={reloading}>
+              {reloading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}
+              {reloading ? 'Reloading…' : 'Reload rules'}
+            </button>
+          </div>
         </div>
         <div className="rules-summary">
           <span className="engine-pill">
@@ -1087,9 +1136,11 @@ function RulesPanel({ token }: { token: string }) {
           <div className="rules-empty"><LoaderCircle size={17} className="spin" /> Loading rule catalog…</div>
         ) : rules.length === 0 ? (
           <div className="rules-empty">No rules are currently loaded.</div>
+        ) : matching.length === 0 ? (
+          <div className="rules-empty">No rules match your search.</div>
         ) : (
           <div className="rule-catalog">
-            {rules.map((rule, index) => (
+            {visible.map((rule, index) => (
               <button className="rule-catalog-card" key={`${rule.type}-${rule.name}-${index}`} onClick={() => setSelectedRule(rule)}>
                 <span className="rule-card-top">
                   <span className={`rule-type-badge rule-type-${rule.type.toLowerCase()}`}>{rule.type}</span>
@@ -1107,8 +1158,13 @@ function RulesPanel({ token }: { token: string }) {
           </div>
         )}
         <footer className="table-footer">
-          <div><span className="footer-live-dot" /> Loaded from local rule packs</div>
-          <div>YARA payload cap: 256 KB</div>
+          <div>
+            <span className="footer-live-dot" />
+            Showing {visible.length} of {matching.length} rules{inactiveCount > 0 && ` · ${inactiveCount} not active`}
+          </div>
+          {visible.length < matching.length
+            ? <button className="rules-more" onClick={() => setVisibleCount((count) => count + RULES_PER_PAGE)}>Show more</button>
+            : <div>YARA payload cap: 256 KB</div>}
         </footer>
       </section>
 
@@ -1119,7 +1175,7 @@ function RulesPanel({ token }: { token: string }) {
               <span className={`rule-type-badge rule-type-${selectedRule.type.toLowerCase()}`}>{selectedRule.type}</span>
               <div className="rule-viewer-heading">
                 <h2 id="rule-viewer-title">{selectedRule.title || selectedRule.name}</h2>
-                <small>{selectedRule.source_file}</small>
+                <small>{selectedRule.source_file}{selectedRule.author && ` · by ${selectedRule.author}`}</small>
               </div>
               <button className="rule-viewer-close" onClick={() => setSelectedRule(null)} aria-label="Close rule definition">
                 <X size={16} />

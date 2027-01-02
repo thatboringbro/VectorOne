@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
@@ -14,7 +16,10 @@ public sealed class WindowsProcessSource : IProcessSource
     private const uint QueryLimitedInformation = 0x1000;
     private const uint TokenQuery = 0x8;
     private const int CommandLineInformation = 60;
+    private const int MaxCachedVersions = 2000;
+    private const int MaxVersionText = 512;
     private static readonly IntPtr InvalidHandle = new(-1);
+    private readonly ConcurrentDictionary<string, ProgramVersion> _versions = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyList<ProcessEntry> List()
     {
@@ -60,16 +65,59 @@ public sealed class WindowsProcessSource : IProcessSource
             {
                 return null;
             }
+            var imagePath = ReadImagePath(handle);
             return new ProcessDetails(
                 DateTime.FromFileTimeUtc(created),
-                ReadImagePath(handle),
+                imagePath,
                 ReadCommandLine(handle),
-                ReadUserName(handle));
+                ReadUserName(handle),
+                ReadVersion(imagePath));
         }
         finally
         {
             CloseHandle(handle);
         }
+    }
+
+    private ProgramVersion? ReadVersion(string imagePath)
+    {
+        // Opening a file on a network share would sign this computer in to that server.
+        if (imagePath.Length == 0 || imagePath.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        try
+        {
+            // The size and time tell apart two programs that used the same path.
+            var file = new FileInfo(imagePath);
+            var key = $"{imagePath}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
+            if (_versions.Count > MaxCachedVersions)
+            {
+                _versions.Clear();
+            }
+            return _versions.GetOrAdd(key, _ =>
+            {
+                var info = FileVersionInfo.GetVersionInfo(imagePath);
+                return new ProgramVersion(
+                    Clean(info.OriginalFilename), Clean(info.FileDescription), Clean(info.ProductName), Clean(info.CompanyName));
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // Windows reports the original name of a translated program as "cmd.exe.mui".
+    private static string? Clean(string? value)
+    {
+        value = value?.Trim();
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+        value = value.EndsWith(".mui", StringComparison.OrdinalIgnoreCase) ? value[..^4] : value;
+        return value.Length <= MaxVersionText ? value : value[..MaxVersionText];
     }
 
     private static string ReadImagePath(IntPtr handle)

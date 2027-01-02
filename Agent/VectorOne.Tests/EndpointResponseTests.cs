@@ -122,6 +122,20 @@ public sealed class ProcessTrackerTests
     }
 }
 
+public sealed class ProgramPathTests
+{
+    [Theory]
+    [InlineData(@"C:\Windows\System32\whoami.exe /all", "whoami.exe", @"C:\Windows\System32\whoami.exe")]
+    [InlineData("\"C:\\Program Files\\App\\app.exe\" --run", "App.exe", @"C:\Program Files\App\app.exe")]
+    [InlineData(@"C:\Windows\System32\whoami", "whoami.exe", @"C:\Windows\System32\whoami.exe")]
+    [InlineData("whoami /all", "whoami.exe", "")]
+    [InlineData(@"C:\Windows\System32\svchost.exe", "other.exe", "")]
+    [InlineData(@"\\server\share\app.exe", "app.exe", "")]
+    [InlineData(null, "app.exe", "")]
+    public void ReadsTheProgramFromItsCommandLine(string? commandLine, string name, string expected) =>
+        Assert.Equal(expected, ProgramPath.FromCommandLine(commandLine, name));
+}
+
 public sealed class LiveProcessTests
 {
     private static Process StartSleeper() => Process.Start(OperatingSystem.IsWindows()
@@ -145,6 +159,8 @@ public sealed class LiveProcessTests
             Assert.Contains("60", started.Process.Details.CommandLine);
             Assert.NotEmpty(started.Process.Details.ImagePath);
             Assert.NotEmpty(started.Process.Details.UserName);
+            // Lets the Brain recognize a program that was renamed.
+            Assert.Equal(OperatingSystem.IsWindows() ? "ping.exe" : null, started.Process.Details.Version?.OriginalFileName?.ToLowerInvariant());
             Assert.Equal(Environment.ProcessId, started.Process.ParentPid);
             Assert.True((sleeper.StartTime.ToUniversalTime() - started.Process.Details.StartedAtUtc).Duration() < TimeSpan.FromSeconds(1));
 

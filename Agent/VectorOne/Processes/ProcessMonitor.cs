@@ -185,6 +185,10 @@ public sealed class ProcessMonitor(ILogger<ProcessMonitor> logger) : BackgroundS
             image_path = item.Process.Details.ImagePath,
             command_line = Truncate(item.Process.Details.CommandLine),
             username = item.Process.Details.UserName,
+            original_file_name = item.Process.Details.Version?.OriginalFileName,
+            file_description = item.Process.Details.Version?.Description,
+            file_product = item.Process.Details.Version?.Product,
+            file_company = item.Process.Details.Version?.Company,
             started_at = item.Process.Details.StartedAtUtc.ToString("o"),
             ended_at = item.Type == "exit" ? item.ObservedAtUtc.ToString("o") : null
         })

@@ -21,6 +21,7 @@ configure_logging()
 
 from Controllers import analyzeArtifact
 from Models.payload import (
+    AntivirusEvent,
     AgentCommandResult,
     AgentHeartbeat,
     AnalystLogin,
@@ -32,6 +33,7 @@ from Models.payload import (
     QuarantineActionRequest,
     RuleTestRequest,
 )
+import antivirusStore
 import processStore
 from processStore import EFFECTIVE_FILE_VERDICT
 import ruleEngine
@@ -1262,6 +1264,32 @@ def receive_processes(batch: ProcessBatch, _: None = Depends(require_agent_token
             },
         )
     return {"status": "success", "received": len(batch.events), "alerts": len(alerts)}
+
+
+@app.post("/api/telemetry/antivirus")
+def receive_antivirus_event(event: AntivirusEvent, _: None = Depends(require_agent_token)):
+    alert = antivirusStore.record(DB_PATH, event)
+    if alert:
+        siem_forwarder.enqueue("antivirus", alert)
+        logger.warning(
+            "Antivirus alert received",
+            extra={
+                "event_type": "antivirus.alert",
+                "agent_id": event.agent_id,
+                "context": {"threat": alert["threat_name"], "status": alert["status"]},
+            },
+        )
+    return {"status": "success", "action": "recorded" if alert else "duplicate"}
+
+
+@app.get("/api/antivirus")
+def list_antivirus_alerts(
+    agent_id: str | None = None,
+    q: str | None = None,
+    limit: int = Query(default=200, ge=1, le=500),
+    _: dict = Depends(get_current_analyst),
+):
+    return antivirusStore.list_alerts(DB_PATH, agent_id, q, limit)
 
 
 @app.get("/api/processes")

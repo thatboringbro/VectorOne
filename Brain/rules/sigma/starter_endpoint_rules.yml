@@ -1,37 +1,79 @@
 title: Suspicious Script Dropped in User Staging Directory
 id: 4c19b50d-e2a7-42c7-a1ab-7e001ac50f23
 status: stable
-description: Detects script files created in Downloads or temporary staging paths.
+description: Detects file types that run code when opened and are rarely downloaded on purpose.
 references: []
 author: VectorOne educational starter pack
 date: 2026/12/04
+modified: 2027/01/02
+tags:
+  - attack.execution
+  - attack.t1059
+  - attack.t1204.002
+logsource:
+  category: file_event
+level: high
+detection:
+  downloads:
+    TargetFilename|contains:
+      - \Downloads\
+      - /Downloads/
+    TargetFilename|endswith:
+      - .hta
+      - .vbs
+      - .vbe
+      - .jse
+      - .wsf
+      - .wsh
+      - .lnk
+      - .scr
+      - .pif
+  temporary:
+    # Installers do put some .vbs and .lnk files here, so this list is shorter.
+    TargetFilename|contains:
+      - \Temp\
+      - /tmp/
+    TargetFilename|endswith:
+      - .hta
+      - .vbe
+      - .jse
+      - .wsf
+  condition: 1 of them
+---
+title: Script File Downloaded
+id: 4c19b50d-e2a7-42c7-a1ab-7e001ac50f24
+status: stable
+description: Detects scripts arriving in Downloads. Often harmless for developers, so check what it does.
+references: []
+author: VectorOne educational starter pack
+date: 2027/01/02
 tags:
   - attack.execution
   - attack.t1059
 logsource:
   category: file_event
-level: high
+level: medium
 detection:
-  selection_extension:
+  selection:
+    TargetFilename|contains:
+      - \Downloads\
+      - /Downloads/
     TargetFilename|endswith:
       - .ps1
-      - .vbs
-      - .hta
       - .bat
-  selection_staging:
-    TargetFilename|contains:
-      - Downloads
-      - Temp
-      - /tmp/
-  condition: selection_extension and selection_staging
+      - .cmd
+      - .js
+      - .sh
+  condition: selection
 ---
 title: Persistence via Startup Folder File Creation
 id: 3fd0c546-23f2-4c12-8d66-a34adfcb89ed
 status: stable
-description: Detects file creation in common autostart and init locations.
+description: Detects files added to folders whose contents run automatically at sign-in or boot.
 references: []
 author: VectorOne educational starter pack
 date: 2026/12/04
+modified: 2027/01/02
 tags:
   - attack.persistence
   - attack.t1547.001
@@ -41,11 +83,13 @@ level: medium
 detection:
   selection:
     TargetFilename|contains:
-      - Startup
-      - /etc/init
-      - systemd
-      - LaunchAgents
-  condition: selection
+      - \Start Menu\Programs\Startup\
+      - /etc/init.d/
+      - /etc/systemd/system/
+      - /Library/LaunchAgents/
+  filter_windows_folder_settings:
+    TargetFilename|endswith: \desktop.ini
+  condition: selection and not filter_windows_folder_settings
 ---
 title: Masquerading Double-Extension Executable
 id: a02f878d-074b-4ced-a94a-75ff5d1057c1
@@ -54,16 +98,14 @@ description: Detects executable files using a common document or image extension
 references: []
 author: VectorOne educational starter pack
 date: 2026/12/04
+modified: 2027/01/02
 tags:
-  - attack.defense_evasion
+  - attack.stealth
   - attack.t1036.007
 logsource:
   category: file_event
 level: high
 detection:
   selection:
-    TargetFilename|endswith:
-      - .pdf.exe
-      - .docx.exe
-      - .jpg.exe
+    TargetFilename|re|i: '\.(pdf|docx?|xlsx?|pptx?|rtf|txt|csv|jpe?g|png|gif|mp[34]|zip)\s*\.(exe|scr|com|pif|bat|cmd|js|jse|vbs|vbe|wsf|hta|lnk|ps1)$'
   condition: selection

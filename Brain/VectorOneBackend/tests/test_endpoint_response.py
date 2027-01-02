@@ -30,6 +30,11 @@ WORD = r"C:\Program Files\Microsoft Office\WINWORD.EXE"
 ENCODED = "powershell -enc SQBFAFgAIAAoAE4AZQB3AA=="
 
 
+def setUpModule():
+    # Other test files may have loaded their own rules.
+    main.ruleEngine.reload_rules(main.RULES_DIRECTORY)
+
+
 class BrainTestCase(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -45,7 +50,6 @@ class BrainTestCase(unittest.TestCase):
         analyzeArtifact.initialize_database()
         security.initialize_auth_database(self.db)
         main.initialize_quarantine_database()
-        main.ruleEngine.reload_rules(main.RULES_DIRECTORY)
 
     def query(self, sql, parameters=()):
         with closing(sqlite3.connect(self.db)) as connection:
@@ -85,6 +89,54 @@ class BrainTestCase(unittest.TestCase):
         return main.report_command_result(command_id, AgentCommandResult(status=status, agent_id=agent, **fields))
 
 
+class AntivirusTests(BrainTestCase):
+    def report(self, status, key="detection-1", at="10:00:00", agent="agent-1", **fields):
+        day = datetime.now(timezone.utc).date().isoformat()
+        return main.receive_antivirus_event(main.AntivirusEvent(**{
+            "agent_id": agent, "hostname": f"host-{agent}", "product": "Microsoft Defender", "event_key": key,
+            "status": status, "threat_name": "Test:Win32/Example", "severity": "critical",
+            "resource": r"C:\Users\student\50%_off.exe", "occurred_at": f"{day}T{at}Z", **fields,
+        }))["action"]
+
+    def alerts(self, **filters):
+        return main.list_antivirus_alerts(**{"agent_id": None, "q": None, "limit": 200, **filters})
+
+    def test_outcome_completes_the_detection(self):
+        self.assertEqual(self.report("detected"), "recorded")
+        self.assertEqual(self.report("quarantined", at="10:00:05"), "recorded")
+        # The Agent repeats recent reports after a restart.
+        self.assertEqual(self.report("detected"), "duplicate")
+        self.assertEqual(self.report("quarantined", at="10:00:05"), "duplicate")
+        alert, = self.alerts()
+        self.assertEqual((alert["status"], alert["verdict"]), ("quarantined", "malicious"))
+        self.assertIn("T10:00:00", alert["detected_at"])
+
+    def test_endpoints_do_not_share_detections(self):
+        self.report("detected")
+        self.report("removed", agent="agent-2")
+        self.assertEqual({a["agent_id"]: a["status"] for a in self.alerts()}, {"agent-1": "detected", "agent-2": "removed"})
+        self.assertEqual(len(self.alerts(agent_id="agent-2")), 1)
+
+    def test_search_is_literal_and_ignores_case(self):
+        self.report("detected")
+        self.assertEqual(len(self.alerts(q="EXAMPLE")), 1)
+        self.assertEqual(len(self.alerts(q="50%_off")), 1)
+        self.assertEqual(self.alerts(q="5%off"), [])
+
+    def test_lost_protection_is_suspicious_and_on_the_timeline(self):
+        self.report("protection_off", threat_name="Real-time protection turned off", severity="high", resource="")
+        self.assertEqual(self.alerts()[0]["verdict"], "suspicious")
+        entry, = main.get_timeline(None, 48, True, 300, {})["entries"]
+        self.assertEqual((entry["kind"], entry["title"]), ("antivirus", "Microsoft Defender: Real-time protection turned off"))
+
+    def test_siem_document(self):
+        self.report("quarantined")
+        document = main.siemForwarder.normalize_to_ecs("antivirus", self.alerts()[0])
+        self.assertEqual(document["event"]["action"], "antivirus-quarantined")
+        self.assertEqual((document["event"]["kind"], document["event"]["category"]), ("alert", ["malware"]))
+        self.assertEqual(document["rule"]["name"], ["Test:Win32/Example"])
+
+
 class ProcessTests(BrainTestCase):
     def test_malicious_chain_is_detected_with_its_rules(self):
         self.assertEqual(self.malicious_document()["alerts"], 1)
@@ -92,9 +144,9 @@ class ProcessTests(BrainTestCase):
         self.assertEqual([p["name"] for p in flagged], ["powershell.exe"])
         self.assertEqual(flagged[0]["verdict"], "malicious")
         self.assertEqual(flagged[0]["parent_name"], "WINWORD.EXE")
-        self.assertEqual(
-            {m["title"] for m in flagged[0]["rule_matches"]},
+        self.assertLessEqual(
             {"Office Application Spawning a Script Interpreter", "Encoded PowerShell Command Line"},
+            {m["title"] for m in flagged[0]["rule_matches"]},
         )
         self.assertIn("T1059.001", {t["id"] for t in flagged[0]["mitre_context"]["techniques"]})
 
@@ -118,6 +170,20 @@ class ProcessTests(BrainTestCase):
         tree = main.get_process_tree("guid-root0")
         self.assertTrue(tree["truncated"])
         self.assertIn("guid-root0", {node["process_guid"] for node in tree["nodes"]})
+
+    def test_database_stays_available_while_rules_run(self):
+        evaluate = main.ruleEngine.evaluate_sigma
+
+        def write_from_elsewhere(telemetry):
+            with closing(sqlite3.connect(self.db, timeout=0)) as other, other:
+                other.execute("UPDATE process_events SET hostname = hostname")
+            return evaluate(telemetry)
+
+        with patch.object(main.ruleEngine, "evaluate_sigma", side_effect=write_from_elsewhere) as evaluated:
+            self.send(self.start("guid-first", "a.exe"), self.start("guid-second", "b.exe", "guid-first"))
+        self.assertEqual(evaluated.call_count, 2)
+        # The second process still learns about a parent from the same batch.
+        self.assertIn("a.exe", evaluated.call_args.args[0]["parent_image"])
 
     def test_resent_batch_does_not_duplicate_or_realert(self):
         self.malicious_document()

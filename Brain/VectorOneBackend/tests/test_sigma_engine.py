@@ -83,6 +83,37 @@ class SigmaSemanticsTests(unittest.TestCase):
                 ruleEngine.evaluate_custom_rule("sigma", f"title: t\ndetection: {detection}", None, FILE_EVENT)
 
 
+class CoverageTests(unittest.TestCase):
+    """A rule that can never match must say so instead of looking healthy."""
+
+    def reason(self, selections, condition="s", **logsource):
+        definition = {"detection": {**selections, "condition": condition}, "logsource": logsource}
+        return ruleEngine._coverage_gap(definition)
+
+    def test_uncollected_events_are_reported(self):
+        port = {"s": {"DestinationPort": 4444}}
+        self.assertEqual(
+            self.reason(port, category="network_connection", product="windows"),
+            "The Agent does not collect network_connection events")
+        self.assertEqual(self.reason(port, product="azure", service="auditlogs"), "The Agent does not collect azure events")
+        self.assertEqual(self.reason(port, product="windows", service="security"), "The Agent does not collect the security log")
+
+    def test_uncollected_fields_are_reported_only_when_required(self):
+        image, integrity = {"Image|endswith": r"\a.exe"}, {"IntegrityLevel": "High"}
+        reason = "The Agent does not collect IntegrityLevel"
+        self.assertEqual(self.reason({"s": integrity}, category="process_creation"), reason)
+        self.assertEqual(self.reason({"s": {**image, **integrity}}, category="process_creation"), reason)
+        self.assertEqual(self.reason({"a": image, "b": integrity}, "a and b", category="process_creation"), reason)
+        # An alternative, or an exclusion, does not need the missing field.
+        self.assertIsNone(self.reason({"s": [image, integrity]}, category="process_creation"))
+        self.assertIsNone(self.reason({"a": image, "b": integrity}, "a or b", category="process_creation"))
+        self.assertIsNone(self.reason({"a": image, "b": integrity}, "a and not b", category="process_creation"))
+
+    def test_file_rules_cannot_name_the_program(self):
+        self.assertEqual(
+            self.reason({"s": {"Image|endswith": r"\a.exe"}}, category="file_event"), "The Agent does not collect Image")
+
+
 class StarterProcessRuleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -100,7 +131,7 @@ class StarterProcessRuleTests(unittest.TestCase):
             "powershell -NoP -enc SQBFAFgAIAAoAE4AZQB3AA==",
             r"C:\Program Files\Microsoft Office\WINWORD.EXE",
         )
-        self.assertEqual(titles, {"Office Application Spawning a Script Interpreter", "Encoded PowerShell Command Line"})
+        self.assertLessEqual({"Office Application Spawning a Script Interpreter", "Encoded PowerShell Command Line"}, titles)
 
     def test_ordinary_powershell_is_quiet(self):
         self.assertEqual(

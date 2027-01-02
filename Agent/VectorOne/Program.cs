@@ -1,3 +1,4 @@
+using VectorOne.Antivirus;
 using VectorOne.Processes;
 using VectorOne.Response;
 
@@ -13,6 +14,7 @@ public class Program
         builder.Services.AddSingleton<HostIsolationService>();
         builder.Services.AddSingleton<ProcessMonitor>();
         builder.Services.AddHostedService(services => services.GetRequiredService<ProcessMonitor>());
+        builder.Services.AddHostedService<DefenderMonitor>();
         builder.Services.AddHostedService<Worker>();
 
         using var host = builder.Build();

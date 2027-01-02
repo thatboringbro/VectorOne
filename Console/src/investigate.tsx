@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Skull,
   X,
 } from 'lucide-react'
@@ -42,7 +43,7 @@ type ProcessTreeData = { selected: string; nodes: ProcessRecord[]; truncated: bo
 
 type TimelineEntry = {
   id: string
-  kind: 'file' | 'process' | 'response'
+  kind: 'file' | 'process' | 'antivirus' | 'response'
   timestamp: string
   agent_id: string
   hostname: string
@@ -199,6 +200,124 @@ export function ProcessesPanel({ token, selectedGuid, onSelect }: { token: strin
         <footer className="table-footer">
           <div><span className="footer-live-dot" /> Auto-refresh every 5s</div>
           <div>Select any process row to inspect its parent-child tree</div>
+        </footer>
+      </section>
+    </>
+  )
+}
+
+type AntivirusAlert = {
+  id: number
+  hostname: string
+  product: string
+  status: string
+  threat_name: string
+  verdict: string
+  resource: string
+  username: string
+  detected_at: string
+}
+
+const ANTIVIRUS_STATUS: Record<string, { label: string; needsReview?: boolean }> = {
+  detected: { label: 'No outcome yet', needsReview: true },
+  cleaned: { label: 'Cleaned' },
+  quarantined: { label: 'Quarantined' },
+  removed: { label: 'Removed' },
+  blocked: { label: 'Blocked' },
+  not_found: { label: 'Already gone' },
+  allowed: { label: 'Allowed by user', needsReview: true },
+  no_action: { label: 'No action taken', needsReview: true },
+  failed: { label: 'Not removed', needsReview: true },
+  protection_off: { label: 'Protection off', needsReview: true },
+}
+
+export function AntivirusPanel({ token }: { token: string }) {
+  const [host, setHost] = useState('')
+  const [query, setQuery] = useState('')
+  const [search, setSearch] = useState('')
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(query.trim()), 300)
+    return () => window.clearTimeout(timer)
+  }, [query])
+
+  const parameters = new URLSearchParams({ limit: '200' })
+  if (host) parameters.set('agent_id', host)
+  if (search) parameters.set('q', search)
+  const { data, error, loading, reload } = usePolling<AntivirusAlert[]>(token, `/api/antivirus?${parameters}`, 10)
+
+  return (
+    <>
+      {error && (
+        <div className="error-bar" role="alert">
+          <AlertTriangle size={16} />
+          <span>Antivirus alerts unavailable: {error}</span>
+        </div>
+      )}
+      <section className="events-panel">
+        <div className="panel-header">
+          <div className="panel-title">
+            <h2>Microsoft Defender</h2>
+            <span className="result-count">{data?.length ?? 0}</span>
+          </div>
+          <div className="panel-tools">
+            <label className="search-control">
+              <Search size={15} />
+              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search threat, path, user…" aria-label="Search antivirus alerts" />
+              <kbd>/</kbd>
+            </label>
+            <HostFilter token={token} value={host} onChange={setHost} />
+            <button className="icon-button" onClick={() => void reload()} title="Refresh alerts" aria-label="Refresh alerts">
+              <RefreshCw size={15} />
+            </button>
+          </div>
+        </div>
+        <div className="table-scroll">
+          <table className="events-table process-table">
+            <thead>
+              <tr>
+                <th className="col-time">Detected</th>
+                <th className="col-verdict">Severity</th>
+                <th>Threat &amp; location</th>
+                <th className="col-outcome">Outcome</th>
+                <th className="col-host">Endpoint</th>
+                <th className="col-user">User</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan={6} className="table-message"><LoaderCircle className="spin" size={17} /> Loading antivirus alerts…</td></tr>
+              ) : !data?.length ? (
+                <tr>
+                  <td colSpan={6} className="table-message">
+                    <ListFilter size={17} />
+                    {error ? 'Waiting for Brain connection' : search || host ? 'No alerts match these filters' : 'Microsoft Defender has not reported any threats'}
+                  </td>
+                </tr>
+              ) : data.map((alert) => {
+                const status = ANTIVIRUS_STATUS[alert.status] ?? { label: alert.status }
+                return (
+                  <tr key={alert.id} className="event-row antivirus-row">
+                    <td className="time-cell">{formatTime(alert.detected_at)}</td>
+                    <td><VerdictBadge verdict={alert.verdict} /></td>
+                    <td className="file-cell">
+                      <span className="file-name" title={alert.threat_name}>{alert.threat_name}</span>
+                      <span className="file-path" title={alert.resource}>{alert.resource || '—'}</span>
+                    </td>
+                    <td className="user-cell">
+                      <span className={`state-pill ${status.needsReview ? 'state-pill-review' : 'state-pill-running'}`}>{status.label}</span>
+                    </td>
+                    <td className="user-cell" title={alert.hostname}>{alert.hostname}</td>
+                    <td className="user-cell" title={alert.username}>{alert.username || '—'}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+        <footer className="table-footer">
+          <div><span className="footer-live-dot" /> Auto-refresh every 10s</div>
+          <div>Reported by Windows endpoints, including the 7 days before the Agent started</div>
         </footer>
       </section>
     </>
@@ -369,7 +488,7 @@ function ProcessTree({ nodes, origin, focus, onFocus }: { nodes: ProcessRecord[]
   return <div className="process-tree" ref={tree}>{renderNodes(roots.length ? roots : nodes.slice(0, 1))}</div>
 }
 
-const KIND_ICONS = { file: FileWarning, process: Cpu, response: ShieldAlert }
+const KIND_ICONS = { file: FileWarning, process: Cpu, antivirus: ShieldCheck, response: ShieldAlert }
 
 export function TimelinePanel({ token, onOpenProcess }: { token: string; onOpenProcess: (guid: string) => void }) {
   const [host, setHost] = useState('')

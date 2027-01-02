@@ -131,6 +131,10 @@ def normalize_to_ecs(event_kind: str, payload: dict) -> dict:
         event_action = "process-started"
         categories = ["process"]
         event_kind_value = "alert" if verdict in _ALERT_VERDICTS else "event"
+    elif kind == "antivirus":
+        event_action = f"antivirus-{payload.get('status')}".replace("_", "-")
+        categories = ["configuration"] if payload.get("status") == "protection_off" else ["malware"]
+        event_kind_value = "alert"
     elif kind == "response":
         event_action = action_value.casefold().replace("_", "-") or "response"
         categories = ["process"] if action_value == "KILL_PROCESS" else ["host"]
@@ -144,6 +148,7 @@ def normalize_to_ecs(event_kind: str, payload: dict) -> dict:
         payload.get("timestamp")
         or payload.get("observed_at")
         or payload.get("started_at")
+        or payload.get("updated_at")
         or payload.get("datecreated")
         or payload.get("last_seen")
     ).isoformat().replace("+00:00", "Z")
@@ -244,6 +249,14 @@ def normalize_to_ecs(event_kind: str, payload: dict) -> dict:
             "parent": {"pid": payload.get("ppid"), "entity_id": payload.get("parent_guid")},
         }
         document["user"] = {"name": payload.get("username")}
+    if kind == "antivirus":
+        document["message"] = payload.get("resource")
+        document["user"] = {"name": payload.get("username")}
+        document["rule"] = {
+            "name": [payload.get("threat_name")],
+            "category": ["antivirus"],
+            "ruleset": [str(payload.get("product") or "").casefold()],
+        }
     if kind == "response":
         document["event"]["outcome"] = "failure" if payload.get("status") == "failed" else "success"
         document["message"] = payload.get("target")

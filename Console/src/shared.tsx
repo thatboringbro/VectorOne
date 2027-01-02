@@ -22,6 +22,7 @@ export type RuleMatch = {
   title?: string
   namespace?: string
   description: string
+  author?: string
   severity: string
   level?: string
   tags: string[]
@@ -199,6 +200,7 @@ export function RuleMatchList({ matches }: { matches: RuleMatch[] }) {
           </summary>
           <div className="matched-rule-evidence">
             {match.description && <p>{match.description}</p>}
+            {match.author && <p className="matched-rule-author">Rule by {match.author}</p>}
             {match.matched_strings?.map((evidence, evidenceIndex) => (
               <div className="rule-evidence-row" key={`${evidence.identifier}-${evidence.offset}-${evidenceIndex}`}>
                 <span>{evidence.identifier} <b>@ {evidence.offset}</b></span>

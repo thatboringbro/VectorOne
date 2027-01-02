@@ -25,6 +25,27 @@ jobs:
       - run: python -m unittest discover -s tests
         working-directory: Brain/VectorOneBackend
 
+  # Replays attacks that SigmaHQ recorded. They stay out of the repository because antivirus flags them.
+  recorded-attacks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: SigmaHQ/sigma
+          ref: 552f3fee420ef232a8e5790c4fae591847e32347 # r2026-07-01, as in tools/import_sigmahq.py
+          path: sigma
+          sparse-checkout: regression_data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+        working-directory: Brain/VectorOneBackend
+      - run: python -m unittest tests.test_sigmahq_regression
+        working-directory: Brain/VectorOneBackend
+        env:
+          SIGMA_REGRESSION_DATA: ${{ github.workspace }}/sigma/regression_data
+
   agent:
     strategy:
       matrix:

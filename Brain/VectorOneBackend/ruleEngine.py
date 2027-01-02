@@ -2,8 +2,10 @@ import base64
 import binascii
 import fnmatch
 import ipaddress
+import json
 import logging
 import re
+from functools import lru_cache
 from pathlib import Path
 
 try:
@@ -31,7 +33,9 @@ _ATTACK_TACTICS = {
     "collection": "Collection",
     "command_and_control": "Command and Control",
     "credential_access": "Credential Access",
-    "defense_evasion": "Defense Evasion",
+    "defense_evasion": "Defense Evasion",  # ATT&CK later split this into the next two.
+    "defense_impairment": "Defense Impairment",
+    "stealth": "Stealth",
     "discovery": "Discovery",
     "execution": "Execution",
     "exfiltration": "Exfiltration",
@@ -43,25 +47,16 @@ _ATTACK_TACTICS = {
     "reconnaissance": "Reconnaissance",
     "resource_development": "Resource Development",
 }
-TECHNIQUE_NAMES = {
-    "T1033": "System Owner/User Discovery",
-    "T1036.007": "Double File Extension",
-    "T1059": "Command and Scripting Interpreter",
-    "T1059.001": "PowerShell",
-    "T1059.004": "Unix Shell",
-    "T1105": "Ingress Tool Transfer",
-    "T1204.002": "Malicious File",
-    "T1490": "Inhibit System Recovery",
-    "T1505.003": "Web Shell",
-    "T1547.001": "Registry Run Keys / Startup Folder",
-}
+# Names and tactics of every ATT&CK technique, written by tools/import_sigmahq.py.
+TECHNIQUES = json.loads((Path(__file__).resolve().parent / "mitre_attack.json").read_text(encoding="utf-8"))
 _TECHNIQUE_TAG = re.compile(r"(?:attack\.)?(T\d{4}(?:\.\d{3})?)", re.IGNORECASE)
 _YARA_TECHNIQUE_TAG = re.compile(r"attack_(T\d{4})(?:_(\d{3}))?", re.IGNORECASE)
 
 
-def _mitre_metadata(tags: list[str]) -> tuple[list[str], str]:
+def _mitre_metadata(tags: list[str]) -> tuple[list[str], list[str]]:
+    """Return the technique IDs and tactic names found in a rule's tags."""
     techniques = []
-    tactic = "Unknown"
+    tactics = []
     for tag in tags:
         normalized = str(tag).strip()
         match = _TECHNIQUE_TAG.fullmatch(normalized)
@@ -80,11 +75,18 @@ def _mitre_metadata(tags: list[str]) -> tuple[list[str], str]:
                 techniques.append(technique_id)
         elif normalized.casefold().startswith("attack."):
             tactic_tag = normalized[7:].casefold().replace("-", "_")
-            tactic = _ATTACK_TACTICS.get(tactic_tag, tactic)
+            tactics.append(_ATTACK_TACTICS.get(tactic_tag))
         elif normalized.casefold().startswith("attack_"):
             tactic_tag = normalized[7:].casefold()
-            tactic = _ATTACK_TACTICS.get(tactic_tag, tactic)
-    return techniques, tactic
+            tactics.append(_ATTACK_TACTICS.get(tactic_tag))
+    return techniques, [tactic for tactic in tactics if tactic]
+
+
+def _technique_tactic(technique_id: str, rule_tactics: list[str]) -> str:
+    """Pick the tactic for a technique: one the rule names if possible, else ATT&CK's first."""
+    known = TECHNIQUES.get(technique_id, {}).get("tactics", [])
+    shared = [tactic for tactic in rule_tactics if tactic in known]
+    return (shared or known or rule_tactics or ["Unknown"])[0]
 
 
 def _severity(value: object, default: str = "medium") -> str:
@@ -159,12 +161,13 @@ def _load_sigma_documents(source_file: Path, raw: str) -> list[dict]:
     if yaml is None:
         return []
     documents = []
-    for document in yaml.safe_load_all(raw):
+    # The C loader is ten times faster, which matters with hundreds of rule files.
+    for document in yaml.load_all(raw, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
         if not isinstance(document, dict) or not isinstance(document.get("detection"), dict):
             continue
         title = str(document.get("title") or source_file.stem)
         tags = [str(tag) for tag in document.get("tags") or []]
-        unsupported_reason = _unsupported_reason(document["detection"])
+        unsupported_reason = _unsupported_reason(document["detection"]) or _coverage_gap(document)
         if unsupported_reason:
             logger.warning("Sigma rule %r will not be evaluated: %s", title, unsupported_reason)
         documents.append(
@@ -176,6 +179,7 @@ def _load_sigma_documents(source_file: Path, raw: str) -> list[dict]:
                 "level": _severity(document.get("level"), "informational"),
                 "severity": _severity(document.get("level"), "informational"),
                 "description": str(document.get("description") or ""),
+                "author": str(document.get("author") or ""),
                 "tags": tags,
                 "mitre_techniques": _mitre_metadata(tags)[0],
                 "source_file": str(source_file),
@@ -195,7 +199,7 @@ def reload_rules(rules_directory: str | Path) -> dict:
 
     yara_directory = root / "yara"
     if yara_directory.is_dir():
-        for source_file in sorted((*yara_directory.glob("*.yar"), *yara_directory.glob("*.yara"))):
+        for source_file in sorted((*yara_directory.rglob("*.yar"), *yara_directory.rglob("*.yara"))):
             try:
                 raw = source_file.read_text(encoding="utf-8")
                 if yara is None:
@@ -210,7 +214,7 @@ def reload_rules(rules_directory: str | Path) -> dict:
 
     sigma_directory = root / "sigma"
     if sigma_directory.is_dir():
-        for source_file in sorted((*sigma_directory.glob("*.yml"), *sigma_directory.glob("*.yaml"))):
+        for source_file in sorted((*sigma_directory.rglob("*.yml"), *sigma_directory.rglob("*.yaml"))):
             try:
                 raw = source_file.read_text(encoding="utf-8")
                 sigma_rules.extend(_load_sigma_documents(source_file, raw))
@@ -357,19 +361,18 @@ def _event_product(telemetry: dict) -> str | None:
     return None
 
 
-def _logsource_applies(definition: dict, telemetry: dict) -> bool:
+def _logsource_applies(definition: dict, observed_category: str, observed_product: str | None) -> bool:
     logsource = definition.get("logsource")
     if not isinstance(logsource, dict):
         return True
     category = logsource.get("category")
     if category:
-        if str(category).casefold() != _event_category(telemetry):
+        if str(category).casefold() != observed_category:
             return False
     elif logsource.get("service"):
         # Service-specific logs (Security, Sysmon, auditd) are not collected.
         return False
     product = logsource.get("product")
-    observed_product = _event_product(telemetry)
     return not (product and observed_product and str(product).casefold() != observed_product)
 
 
@@ -385,6 +388,11 @@ def _normalized_telemetry(telemetry: dict) -> dict:
             "User": telemetry.get("username"),
             "ProcessId": telemetry.get("pid"),
             "ParentProcessId": telemetry.get("ppid"),
+            # Stored inside the program file, so they survive renaming it.
+            "OriginalFileName": telemetry.get("original_file_name"),
+            "Description": telemetry.get("file_description"),
+            "Product": telemetry.get("file_product"),
+            "Company": telemetry.get("file_company"),
             "HostName": hostname,
             "EventType": "ProcessCreate",
         }
@@ -423,16 +431,27 @@ def _normalized_telemetry(telemetry: dict) -> dict:
     return normalized
 
 
+@lru_cache(maxsize=4096)
+def _compact(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.casefold())
+
+
+class _IndexedTelemetry(dict):
+    """An event whose fields are indexed once, because every rule looks them up again."""
+
+    def __init__(self, telemetry: dict):
+        super().__init__(telemetry)
+        self.exact = {str(key).casefold(): value for key, value in telemetry.items()}
+        self.compact = {}
+        for key, value in telemetry.items():
+            self.compact.setdefault(_compact(str(key)), value)
+
+
 def _lookup_field(field: str, telemetry: dict):
-    exact = {str(key).casefold(): value for key, value in telemetry.items()}
-    if field.casefold() in exact:
-        return exact[field.casefold()]
-    compact = lambda value: re.sub(r"[^a-z0-9]", "", value.casefold())
-    target = compact(field)
-    for key, value in telemetry.items():
-        if compact(str(key)) == target:
-            return value
-    return None
+    if not isinstance(telemetry, _IndexedTelemetry):
+        telemetry = _IndexedTelemetry(telemetry)
+    name = field.casefold()
+    return telemetry.exact[name] if name in telemetry.exact else telemetry.compact.get(_compact(field))
 
 
 _COMPARISONS = {
@@ -461,7 +480,61 @@ def _wildcard_regex(value: str) -> str:
     return "".join(output)
 
 
-def _match_single(actual, expected, modifiers: list[str]) -> bool:
+@lru_cache(maxsize=None)
+def _literal(value: str) -> str | None:
+    """Return the plain text a Sigma string stands for, or None when it contains wildcards."""
+    output = []
+    index = 0
+    while index < len(value):
+        if value[index] == "\\" and index + 1 < len(value) and value[index + 1] in "*?\\":
+            index += 1
+        elif value[index] in "*?":
+            return None
+        output.append(value[index])
+        index += 1
+    return "".join(output)
+
+
+@lru_cache(maxsize=None)
+def _compiled(pattern: str, flags: int) -> re.Pattern | None:
+    try:
+        return re.compile(pattern, flags)
+    except re.error:
+        return None
+
+
+@lru_cache(maxsize=256)
+def _lowered(text: str) -> str:
+    return text.lower()
+
+
+def _text_matches(text: str, expected: str, modifiers: tuple[str, ...]) -> bool:
+    cased = "cased" in modifiers
+    literal = _literal(expected)
+    if literal is None:
+        pattern = _wildcard_regex(expected)
+        if "contains" not in modifiers:
+            pattern = rf"(?:{pattern})" if "startswith" in modifiers else rf"(?:{pattern})\Z"
+            if "endswith" not in modifiers:
+                pattern = rf"\A{pattern}"
+        return _compiled(pattern, re.DOTALL if cased else re.DOTALL | re.IGNORECASE).search(text) is not None
+    if not cased:
+        text, literal = _lowered(text), _lowered_rule_text(literal)
+    if "contains" in modifiers:
+        return literal in text
+    if "startswith" in modifiers:
+        return text.startswith(literal)
+    if "endswith" in modifiers:
+        return text.endswith(literal)
+    return text == literal
+
+
+@lru_cache(maxsize=None)
+def _lowered_rule_text(text: str) -> str:
+    return text.lower()
+
+
+def _match_single(actual, expected, modifiers: tuple[str, ...]) -> bool:
     if isinstance(actual, (list, tuple, set)):
         return any(_match_single(item, expected, modifiers) for item in actual)
     if "exists" in modifiers:
@@ -485,32 +558,41 @@ def _match_single(actual, expected, modifiers: list[str]) -> bool:
 
     actual_text, expected_text = str(actual), str(expected)
     if "re" in modifiers:
-        try:
-            return re.search(expected_text, actual_text, re.IGNORECASE if "i" in modifiers else 0) is not None
-        except re.error:
-            return False
-
-    candidates = [expected_text]
+        pattern = _compiled(expected_text, re.IGNORECASE if "i" in modifiers else 0)
+        return pattern is not None and pattern.search(actual_text) is not None
     if "windash" in modifiers and "-" in expected_text:
-        candidates = [expected_text.replace("-", dash, 1) for dash in _DASHES]
-    flags = re.DOTALL if "cased" in modifiers else re.DOTALL | re.IGNORECASE
-    for candidate in candidates:
-        pattern = _wildcard_regex(candidate)
-        if "contains" in modifiers:
-            matched = re.search(pattern, actual_text, flags)
-        elif "startswith" in modifiers:
-            matched = re.match(pattern, actual_text, flags)
-        elif "endswith" in modifiers:
-            matched = re.search(rf"(?:{pattern})\Z", actual_text, flags)
-        else:
-            matched = re.fullmatch(pattern, actual_text, flags)
-        if matched:
-            return True
-    return False
+        return any(_text_matches(actual_text, expected_text.replace("-", dash, 1), modifiers) for dash in _DASHES)
+    return _text_matches(actual_text, expected_text, modifiers)
 
 
-def _match_field(actual, expected, modifiers: list[str]) -> tuple[bool, object]:
+@lru_cache(maxsize=None)
+def _plain_text(value: str) -> str | None:
+    """Return the lowercase text a Sigma string stands for, or None when it contains wildcards."""
+    literal = _literal(value)
+    return None if literal is None else literal.lower()
+
+
+# Almost every check in the rule pack is one of these, so they skip the general matching code.
+_PLAIN_CHECKS = {
+    (): str.__eq__,
+    ("contains",): str.__contains__,
+    ("startswith",): str.startswith,
+    ("endswith",): str.endswith,
+    ("contains", "all"): str.__contains__,
+}
+
+
+def _match_field(actual, expected, modifiers: tuple[str, ...]) -> tuple[bool, object]:
     values = expected if isinstance(expected, list) else [expected]
+    check = _PLAIN_CHECKS.get(modifiers) if type(actual) is str else None
+    if check is not None:
+        text, require_all = _lowered(actual), "all" in modifiers
+        for value in values:
+            plain = _plain_text(value) if type(value) is str else None
+            matched = check(text, plain) if plain is not None else _match_single(actual, value, modifiers)
+            if matched != require_all:
+                return (False, expected) if require_all else (True, value)
+        return (bool(values), expected) if require_all else (False, None)
     if "all" in modifiers:
         return bool(values) and all(_match_single(actual, value, modifiers) for value in values), expected
     for value in values:
@@ -519,14 +601,15 @@ def _match_field(actual, expected, modifiers: list[str]) -> tuple[bool, object]:
     return False, None
 
 
-def _split_field(field_expression: object) -> tuple[str, list[str]]:
+@lru_cache(maxsize=None)
+def _split_field(field_expression: object) -> tuple[str, tuple[str, ...]]:
     field, *modifiers = str(field_expression).split("|")
-    return field, [modifier.casefold() for modifier in modifiers]
+    return field, tuple(modifier.casefold() for modifier in modifiers)
 
 
 def _evaluate_keywords(keywords: list, telemetry: dict, require_all: bool = False) -> tuple[bool, list[dict]]:
     texts = [value for value in telemetry.values() if isinstance(value, str)]
-    matched = [word for word in keywords if any(_match_single(text, word, ["contains"]) for text in texts)]
+    matched = [word for word in keywords if any(_match_single(text, word, ("contains",)) for text in texts)]
     success = bool(keywords) and (len(matched) == len(keywords) if require_all else bool(matched))
     if not success:
         return False, []
@@ -581,7 +664,8 @@ _CONDITION_TOKEN = re.compile(
 )
 
 
-def _condition_tokens(condition: str) -> list[str]:
+@lru_cache(maxsize=None)
+def _condition_tokens(condition: str) -> tuple[str, ...]:
     condition = condition.strip()
     tokens = []
     position = 0
@@ -591,10 +675,12 @@ def _condition_tokens(condition: str) -> list[str]:
             raise ValueError(f"Unsupported Sigma condition near {condition[position:position + 20]!r}")
         tokens.append(match.group(1))
         position = match.end()
-    return tokens
+    return tuple(tokens)
 
 
-def _evaluate_condition(condition: str, selector_results: dict[str, tuple[bool, list[dict]]]) -> tuple[bool, list[dict]]:
+@lru_cache(maxsize=None)
+def _parse_condition(condition: str, names: tuple[str, ...]) -> tuple:
+    """Turn a Sigma condition into a tree of ("and" | "or" | "not" | "name" | "count", ...) nodes."""
     tokens = _condition_tokens(condition)
     position = 0
 
@@ -614,50 +700,42 @@ def _evaluate_condition(condition: str, selector_results: dict[str, tuple[bool, 
         if quantifier:
             pattern = quantifier.group(2)
             if pattern.casefold() == "them":
-                names = sorted(name for name in selector_results if not name.startswith("_"))
+                selected = tuple(sorted(name for name in names if not name.startswith("_")))
             else:
-                names = sorted(name for name in selector_results if fnmatch.fnmatchcase(name, pattern))
-            if not names:
+                selected = tuple(sorted(name for name in names if fnmatch.fnmatchcase(name, pattern)))
+            if not selected:
                 raise ValueError(f"Sigma condition references no selection matching {pattern!r}")
             amount = quantifier.group(1).casefold()
-            threshold = len(names) if amount == "all" else 1 if amount == "any" else int(amount)
+            threshold = len(selected) if amount == "all" else 1 if amount == "any" else int(amount)
             if threshold < 1:
                 raise ValueError("Sigma condition match count must be positive")
-            matched_names = [name for name in names if selector_results[name][0]]
-            success = len(matched_names) >= threshold
-            return success, [e for name in matched_names for e in selector_results[name][1]] if success else []
+            return "count", threshold, selected
         if token.casefold() in {"and", "or", "not", ")"}:
             raise ValueError(f"Unexpected token {token!r} in Sigma condition")
-        if token not in selector_results:
+        if token not in names:
             raise ValueError(f"Sigma condition references unknown selection {token!r}")
-        return selector_results[token]
+        return "name", token
 
     def parse_unary():
         nonlocal position
         if position < len(tokens) and tokens[position].casefold() == "not":
             position += 1
-            result, _ = parse_unary()
-            return not result, []
+            return "not", parse_unary()
         return parse_primary()
 
-    def parse_and():
+    def parse_chain(keyword, parse_operand):
         nonlocal position
-        result = parse_unary()
-        while position < len(tokens) and tokens[position].casefold() == "and":
+        operands = [parse_operand()]
+        while position < len(tokens) and tokens[position].casefold() == keyword:
             position += 1
-            right = parse_unary()
-            result = (result[0] and right[0], result[1] + right[1] if result[0] and right[0] else [])
-        return result
+            operands.append(parse_operand())
+        return operands[0] if len(operands) == 1 else (keyword, tuple(operands))
+
+    def parse_and():
+        return parse_chain("and", parse_unary)
 
     def parse_or():
-        nonlocal position
-        result = parse_and()
-        while position < len(tokens) and tokens[position].casefold() == "or":
-            position += 1
-            right = parse_and()
-            if not result[0]:
-                result = right
-        return result
+        return parse_chain("or", parse_and)
 
     result = parse_or()
     if position != len(tokens):
@@ -665,18 +743,63 @@ def _evaluate_condition(condition: str, selector_results: dict[str, tuple[bool, 
     return result
 
 
-def _evaluate_detection(detection: dict, telemetry: dict) -> tuple[bool, list[dict]]:
-    """Evaluate a Sigma detection block. Raises ValueError when it uses unsupported syntax."""
+def _evaluate_tree(node: tuple, select, negate=lambda matched: not matched) -> tuple[bool, list[dict]]:
+    """Evaluate a parsed condition, calling select(name) only until the outcome is known."""
+    kind = node[0]
+    if kind == "name":
+        return select(node[1])
+    if kind == "not":
+        return negate(_evaluate_tree(node[1], select, negate)[0]), []
+    evidence = []
+    if kind == "and":
+        for operand in node[1]:
+            matched, found = _evaluate_tree(operand, select, negate)
+            if not matched:
+                return False, []
+            evidence.extend(found)
+        return True, evidence
+    if kind == "or":
+        for operand in node[1]:
+            matched, found = _evaluate_tree(operand, select, negate)
+            if matched:
+                return True, found
+        return False, []
+
+    _, threshold, names = node
+    count = 0
+    for index, name in enumerate(names):
+        if count + len(names) - index < threshold:
+            return False, []
+        matched, found = select(name)
+        if matched:
+            count += 1
+            evidence.extend(found)
+    return (True, evidence) if count >= threshold else (False, [])
+
+
+def _conditions(detection: dict) -> list[str]:
     conditions = detection.get("condition")
     if not conditions:
         raise ValueError("Sigma rule has no condition")
-    selector_results = {
-        str(name): _evaluate_selector(selector, telemetry)
-        for name, selector in detection.items()
-        if name not in {"condition", "timeframe"}
-    }
-    for condition in conditions if isinstance(conditions, list) else [conditions]:
-        matched, evidence = _evaluate_condition(str(condition), selector_results)
+    return [str(condition) for condition in (conditions if isinstance(conditions, list) else [conditions])]
+
+
+def _selections(detection: dict) -> dict[str, object]:
+    return {str(name): selector for name, selector in detection.items() if name not in {"condition", "timeframe"}}
+
+
+def _evaluate_detection(detection: dict, telemetry: dict) -> tuple[bool, list[dict]]:
+    """Evaluate a Sigma detection block. Raises ValueError when it uses unsupported syntax."""
+    selections = _selections(detection)
+    results = {}
+
+    def select(name):
+        if name not in results:
+            results[name] = _evaluate_selector(selections[name], telemetry)
+        return results[name]
+
+    for condition in _conditions(detection):
+        matched, evidence = _evaluate_tree(_parse_condition(condition, tuple(selections)), select)
         if matched:
             return True, evidence
     return False, []
@@ -708,14 +831,73 @@ def _unsupported_reason(detection: dict) -> str | None:
     return None
 
 
+# What the Agent reports, by Sigma category. Rules needing anything else can never match.
+_COLLECTED_FIELDS = {
+    "process_creation": {
+        "Image", "CommandLine", "ParentImage", "ParentCommandLine", "User", "ProcessId", "ParentProcessId",
+        "OriginalFileName", "Description", "Product", "Company", "HostName", "EventType",
+        "name", "image_path", "command_line", "parent_image", "parent_command_line", "username", "pid", "ppid",
+    },
+    "file_event": {
+        "TargetFilename", "FileName", "FilePath", "FileHash", "FileType", "HostName", "EventType",
+        "file_name", "file_path", "extension", "sha256", "username", "file_size", "device_name",
+    },
+}
+_COLLECTED_PRODUCTS = {"windows", "linux", "macos"}
+
+
+def _missing_fields(selector, collected: set[str]) -> set[str]:
+    """Return the fields that stop a selection from ever matching; empty means it can match."""
+    if isinstance(selector, list):
+        alternatives = [_missing_fields(item, collected) for item in selector]
+        return set() if not all(alternatives) else set().union(*alternatives)
+    if not isinstance(selector, dict):
+        return set()
+    missing = set()
+    for field_expression, expected in selector.items():
+        field, modifiers = _split_field(field_expression)
+        matches_absence = expected is None or (isinstance(expected, list) and None in expected) or (
+            "exists" in modifiers and not expected
+        )
+        if field and not matches_absence and _compact(field) not in collected:
+            missing.add(field)
+    return missing
+
+
+def _coverage_gap(definition: dict) -> str | None:
+    """Explain why a valid rule can never match the events that the Agent reports."""
+    logsource = definition.get("logsource")
+    logsource = logsource if isinstance(logsource, dict) else {}
+    product = str(logsource.get("product") or "").casefold()
+    category = str(logsource.get("category") or "").casefold()
+    if product and product not in _COLLECTED_PRODUCTS:
+        return f"The Agent does not collect {product} events"
+    if category and category not in _COLLECTED_FIELDS:
+        return f"The Agent does not collect {category} events"
+    if not category and logsource.get("service"):
+        return f"The Agent does not collect the {logsource['service']} log"
+
+    names = _COLLECTED_FIELDS[category] if category else set().union(*_COLLECTED_FIELDS.values())
+    collected = {_compact(name) for name in names}
+    detection = definition["detection"]
+    missing = {name: _missing_fields(selector, collected) for name, selector in _selections(detection).items()}
+    for condition in _conditions(detection):
+        # A "not" can always hold, so only the positive selections decide.
+        tree = _parse_condition(condition, tuple(missing))
+        if _evaluate_tree(tree, lambda name: (not missing[name], []), negate=lambda matched: True)[0]:
+            return None
+    return f"The Agent does not collect {', '.join(sorted(set().union(*missing.values())))}"
+
+
 def evaluate_sigma(telemetry: dict, rules: list[dict] | None = None) -> list[dict]:
-    normalized = _normalized_telemetry(telemetry)
+    normalized = _IndexedTelemetry(_normalized_telemetry(telemetry))
+    category, product = _event_category(telemetry), _event_product(telemetry)
     matches = []
     for rule in rules if rules is not None else _SIGMA_RULES:
         if rule.get("unsupported_reason"):
             continue
         definition = rule.get("definition", {})
-        if not _logsource_applies(definition, telemetry):
+        if not _logsource_applies(definition, category, product):
             continue
         try:
             matched, evidence = _evaluate_detection(definition.get("detection", {}), normalized)
@@ -732,6 +914,7 @@ def evaluate_sigma(telemetry: dict, rules: list[dict] | None = None) -> list[dic
                 "level": rule["level"],
                 "severity": rule["severity"],
                 "description": rule["description"],
+                "author": rule.get("author", ""),
                 "tags": rule["tags"],
                 "mitre_techniques": rule["mitre_techniques"],
                 "matched_fields": evidence,
@@ -773,6 +956,8 @@ def evaluate_custom_rule(rule_type: str, rule_content: str, sample: bytes | None
                 raise
             raise ValueError(f"Invalid Sigma rule: {exc}") from exc
         for rule in custom_rules:
+            # The tester supplies its own event, so only invalid syntax matters here.
+            rule["unsupported_reason"] = _unsupported_reason(rule["definition"]["detection"])
             if rule["unsupported_reason"]:
                 raise ValueError(f"Sigma rule cannot be evaluated: {rule['unsupported_reason']}")
         return evaluate_sigma(telemetry, custom_rules)
@@ -794,14 +979,14 @@ def merge_mitre_techniques(context: dict, matches: list[dict]) -> dict:
     merged = dict(context or {"source": "local_heuristic", "techniques": []})
     techniques = {item.get("id"): dict(item) for item in merged.get("techniques", []) if item.get("id")}
     for match in matches:
-        technique_ids, tactic = _mitre_metadata(match.get("tags", []))
+        technique_ids, tactics = _mitre_metadata(match.get("tags", []))
         for technique_id in technique_ids:
             techniques.setdefault(
                 technique_id,
                 {
                     "id": technique_id,
-                    "name": TECHNIQUE_NAMES.get(technique_id, ""),
-                    "tactic": tactic,
+                    "name": TECHNIQUES.get(technique_id, {}).get("name", ""),
+                    "tactic": _technique_tactic(technique_id, tactics),
                     "description": f"Extracted from matched rule: {match.get('title') or match.get('rule_name') or 'Unknown'}",
                     "sandboxes": [],
                 },

@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 from urllib import error, request
 from dotenv import dotenv_values
 
+import antivirusStore
 import processStore
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -170,6 +171,7 @@ def initialize_database() -> None:
             if column not in agent_columns:
                 connection.execute(f"ALTER TABLE agents ADD COLUMN {column} {declaration}")
         processStore.initialize(connection)
+        antivirusStore.initialize(connection)
 
 
 def _drop_unique_hash_constraint(connection: sqlite3.Connection) -> None:

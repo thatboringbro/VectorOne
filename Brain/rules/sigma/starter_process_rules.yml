@@ -122,7 +122,7 @@ description: Detects a running program whose name imitates a document or image.
 author: VectorOne educational starter pack
 date: 2026/12/11
 tags:
-  - attack.defense_evasion
+  - attack.stealth
   - attack.t1036.007
 logsource:
   category: process_creation
@@ -130,18 +130,13 @@ logsource:
 level: high
 detection:
   selection:
-    Image|endswith:
-      - .pdf.exe
-      - .docx.exe
-      - .xlsx.exe
-      - .jpg.exe
-      - .pdf.scr
+    Image|re|i: '\.(pdf|docx?|xlsx?|pptx?|rtf|txt|csv|jpe?g|png|gif|mp[34]|zip)\s*\.(exe|scr|com|pif)$'
   condition: selection
 ---
 title: Account Discovery With whoami
 id: 6f1f2c2e-9c0b-4d0c-9c3e-0b7f2f1a5d06
 status: experimental
-description: Detects whoami. Normal for administrators, but often the first command after a compromise.
+description: Detects whoami. Common and usually harmless, but often the first command after a compromise.
 author: VectorOne educational starter pack
 date: 2026/12/11
 tags:
@@ -149,7 +144,8 @@ tags:
   - attack.t1033
 logsource:
   category: process_creation
-level: medium
+# Low severity is recorded as evidence but does not raise an alert on its own.
+level: low
 detection:
   selection:
     Image|endswith:

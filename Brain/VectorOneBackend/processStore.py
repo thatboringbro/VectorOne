@@ -86,10 +86,60 @@ def initialize(connection: sqlite3.Connection) -> None:
         connection.execute(f"CREATE INDEX IF NOT EXISTS {name} ON process_events({columns})")
 
 
+def _evaluate_batch(connection: sqlite3.Connection, batch) -> dict[str, dict]:
+    """Run the rules on every new process in a batch and return the rows to store, by process."""
+    rows = {}
+    for event in batch.events:
+        if event.event_type == "exit" or event.process_guid in rows:
+            continue
+        baseline = event.event_type == "baseline"
+        record = {
+            "process_guid": event.process_guid,
+            "parent_guid": event.parent_guid,
+            "agent_id": batch.agent_id,
+            "hostname": batch.hostname,
+            "pid": event.pid,
+            "ppid": event.ppid,
+            "name": event.name,
+            "image_path": event.image_path,
+            "command_line": event.command_line,
+            "username": event.username,
+            "started_at": utc_text(event.started_at),
+            "is_baseline": int(baseline),
+        }
+        matches, verdict = [], "new"
+        context = {"source": "local_heuristic", "techniques": []}
+        # Processes that were already running when the Agent started are context, not detections.
+        if not baseline:
+            # The parent is either stored already or earlier in this batch.
+            parent = connection.execute(
+                "SELECT image_path, command_line, name FROM process_events WHERE process_guid = ?",
+                (event.parent_guid,),
+            ).fetchone() or rows.get(event.parent_guid)
+            telemetry = {
+                **record,
+                "event_category": "process_creation",
+                "os_product": batch.os_product,
+                "parent_image": (parent["image_path"] or parent["name"]) if parent else None,
+                "parent_command_line": parent["command_line"] if parent else None,
+                "original_file_name": event.original_file_name,
+                "file_description": event.file_description,
+                "file_product": event.file_product,
+                "file_company": event.file_company,
+            }
+            matches = ruleEngine.evaluate_sigma(telemetry)
+            verdict = ruleEngine.elevate_verdict("new", matches)
+            context = ruleEngine.merge_mitre_techniques(context, matches)
+        rows[event.process_guid] = {**record, "verdict": verdict, "rule_matches": matches, "mitre_context": context}
+    return rows
+
+
 def record_batch(db_path, batch) -> list[dict]:
     """Store a batch of process events and return newly detected suspicious processes."""
     alerts = []
     with connect(db_path) as connection:
+        # The first write locks the database for everyone else, so all rules run before it.
+        rows = _evaluate_batch(connection, batch)
         for event in batch.events:
             if event.event_type == "exit":
                 connection.execute(
@@ -99,40 +149,7 @@ def record_batch(db_path, batch) -> list[dict]:
                 )
                 continue
 
-            baseline = event.event_type == "baseline"
-            record = {
-                "process_guid": event.process_guid,
-                "parent_guid": event.parent_guid,
-                "agent_id": batch.agent_id,
-                "hostname": batch.hostname,
-                "pid": event.pid,
-                "ppid": event.ppid,
-                "name": event.name,
-                "image_path": event.image_path,
-                "command_line": event.command_line,
-                "username": event.username,
-                "started_at": utc_text(event.started_at),
-                "is_baseline": int(baseline),
-            }
-            matches, verdict = [], "new"
-            context = {"source": "local_heuristic", "techniques": []}
-            # Processes that were already running when the Agent started are context, not detections.
-            if not baseline:
-                parent = connection.execute(
-                    "SELECT image_path, command_line, name FROM process_events WHERE process_guid = ?",
-                    (event.parent_guid,),
-                ).fetchone()
-                telemetry = {
-                    **record,
-                    "event_category": "process_creation",
-                    "os_product": batch.os_product,
-                    "parent_image": (parent["image_path"] or parent["name"]) if parent else None,
-                    "parent_command_line": parent["command_line"] if parent else None,
-                }
-                matches = ruleEngine.evaluate_sigma(telemetry)
-                verdict = ruleEngine.elevate_verdict("new", matches)
-                context = ruleEngine.merge_mitre_techniques(context, matches)
-
+            row = rows[event.process_guid]
             # A resent batch must not duplicate rows or alerts.
             inserted = connection.execute(
                 """
@@ -144,14 +161,13 @@ def record_batch(db_path, batch) -> list[dict]:
                      :command_line, :username, :started_at, :is_baseline, :verdict, :rule_matches, :mitre_context)
                 """,
                 {
-                    **record,
-                    "verdict": verdict,
-                    "rule_matches": json.dumps(matches),
-                    "mitre_context": json.dumps(context),
+                    **row,
+                    "rule_matches": json.dumps(row["rule_matches"]),
+                    "mitre_context": json.dumps(row["mitre_context"]),
                 },
             ).rowcount
-            if inserted and verdict in _FLAGGED:
-                alerts.append({**record, "verdict": verdict, "rule_matches": matches, "mitre_context": context})
+            if inserted and row["verdict"] in _FLAGGED:
+                alerts.append(row)
     return alerts
 
 
@@ -280,8 +296,21 @@ _ACTION_LABELS = {
 }
 
 
+_ANTIVIRUS_OUTCOMES = {
+    "detected": "outcome not reported yet",
+    "cleaned": "cleaned",
+    "quarantined": "quarantined",
+    "removed": "removed",
+    "blocked": "blocked",
+    "allowed": "allowed by the user",
+    "no_action": "no action taken",
+    "not_found": "already gone",
+    "failed": "could not be removed",
+}
+
+
 def timeline(db_path, agent_id=None, hours=24, notable=True, limit=300) -> dict:
-    """Merge file, process, and response activity into one chronological list."""
+    """Merge file, process, antivirus, and response activity into one chronological list."""
     since = utc_text(datetime.now(timezone.utc) - timedelta(hours=hours))
     entries = []
     with connect(db_path) as connection:
@@ -340,6 +369,28 @@ def timeline(db_path, agent_id=None, hours=24, notable=True, limit=300) -> dict:
                     "detail": row["command_line"] or row["image_path"],
                     "rules": _rule_titles(row["rule_matches"]),
                     "process_guid": row["process_guid"],
+                }
+            )
+
+        for row in connection.execute(
+            """
+            SELECT * FROM antivirus_alerts WHERE detected_at >= ? AND (? IS NULL OR agent_id = ?)
+            ORDER BY detected_at DESC LIMIT ?
+            """,
+            (since, agent_id, agent_id, limit + 1),
+        ):
+            outcome = _ANTIVIRUS_OUTCOMES.get(row["status"])
+            entries.append(
+                {
+                    "kind": "antivirus",
+                    "id": f"antivirus-{row['id']}",
+                    "timestamp": row["detected_at"],
+                    "agent_id": row["agent_id"],
+                    "hostname": row["hostname"],
+                    "verdict": row["verdict"],
+                    "title": f"{row['product']}: {row['threat_name']}" + (f" ({outcome})" if outcome else ""),
+                    "detail": row["resource"],
+                    "rules": [],
                 }
             )
 

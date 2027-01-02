@@ -26,6 +26,11 @@ class ProcessEvent(BaseModel):
     image_path: str = Field(default="", max_length=4096)
     command_line: str = Field(default="", max_length=8192)
     username: str = Field(default="", max_length=256)
+    # Version details stored inside a Windows program, which survive renaming it.
+    original_file_name: str | None = Field(default=None, max_length=512)
+    file_description: str | None = Field(default=None, max_length=512)
+    file_product: str | None = Field(default=None, max_length=512)
+    file_company: str | None = Field(default=None, max_length=512)
     started_at: str | None = None
     ended_at: str | None = None
 
@@ -35,6 +40,26 @@ class ProcessBatch(BaseModel):
     hostname: str = Field(default="", max_length=256)
     os_product: Literal["windows", "linux", "macos"] | None = None
     events: list[ProcessEvent] = Field(max_length=500)
+
+
+class AntivirusEvent(BaseModel):
+    """Something the endpoint's own antivirus reported."""
+
+    agent_id: str = Field(min_length=1, max_length=128)
+    hostname: str = Field(default="", max_length=256)
+    product: str = Field(default="", max_length=64)
+    event_key: str = Field(min_length=1, max_length=128)
+    status: Literal[
+        "detected", "cleaned", "quarantined", "removed", "blocked", "allowed",
+        "no_action", "not_found", "failed", "protection_off",
+    ]
+    threat_name: str = Field(default="", max_length=4096)
+    category: str = Field(default="", max_length=4096)
+    severity: Literal["critical", "high", "medium", "low", "unknown"] = "unknown"
+    resource: str = Field(default="", max_length=4096)
+    process_name: str = Field(default="", max_length=4096)
+    username: str = Field(default="", max_length=4096)
+    occurred_at: str
 
 
 class KillProcessRequest(BaseModel):

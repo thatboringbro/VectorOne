@@ -59,6 +59,21 @@
   color: var(--text-muted);
 }
 
+/* Something the antivirus could not finish, so an analyst should look at it. */
+.state-pill-review {
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
+}
+
+.col-outcome {
+  width: 136px;
+}
+
+.events-table .antivirus-row {
+  cursor: default;
+}
+
 /* Process tree drawer: sits above the sidebar and below the confirm dialogs */
 .tree-drawer-backdrop {
   position: fixed;

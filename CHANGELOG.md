@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.0.0 (unreleased)
+
+### Added
+
+- 626 community detection rules from [SigmaHQ](https://github.com/SigmaHQ/sigma) for Windows and Linux, each mapped to MITRE ATT&CK. Every alert names the rule's author.
+- Microsoft Defender detections from Windows endpoints, with their outcome, in the Console, the attack timeline, and the SIEM. Turning Defender's protection off is reported too.
+- Renamed Windows programs are recognized by the original name stored inside them.
+- Names and tactics for all MITRE ATT&CK techniques, instead of ten.
+- Search, filters, and rule authors on the Detection rules page.
+- Continuous integration checks that every Sigma rule works, that everyday activity raises no alert, and that recorded attacks are caught.
+- Light mode for the Console, now the default, with a switch in the top bar and on the sign-in page.
+
+### Changed
+
+- The starter rules raise fewer false alarms. Ordinary scripts, notes, and disk images in Downloads are no longer malicious, and running `whoami` alone no longer raises an alert.
+- Rules that need data the Agent does not collect are marked as not active, with the reason.
+- Checking a process against a rule is much faster, and the database stays available while rules run.
+
+### Fixed
+
+- Rules could not match some Windows programs that exited before the Agent could inspect them.
+
 ## 1.2.0 (unreleased)
 
 ### Added
@@ -7,7 +29,6 @@
 - Process monitoring on Windows and Linux, with eight starter Sigma process rules.
 - Process tree and attack timeline views in the Console.
 - Response actions: kill a process, isolate an endpoint, and release it.
-- Light mode for the Console, now the default, with a switch in the top bar and on the sign-in page.
 - GNU GPLv3 license.
 - Continuous integration for the Brain, Agent, and Console.
 - `vector_one.py start --only` runs selected components, and `--brain-host` lets the Brain accept Agents on other machines.

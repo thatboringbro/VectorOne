@@ -22,7 +22,11 @@ public sealed class EtwProcessListener : IDisposable
             _session.EnableKernelProvider(KernelTraceEventParser.Keywords.Process);
             _session.Source.Kernel.ProcessStart += data => onStart(
                 new ProcessEntry(data.ProcessID, data.ParentID, data.ImageFileName, data.ParentID.ToString()),
-                new ProcessDetails(data.TimeStamp.ToUniversalTime(), string.Empty, data.CommandLine ?? string.Empty, string.Empty));
+                new ProcessDetails(
+                    data.TimeStamp.ToUniversalTime(),
+                    ProgramPath.FromCommandLine(data.CommandLine, data.ImageFileName),
+                    data.CommandLine ?? string.Empty,
+                    string.Empty));
         }
         catch
         {

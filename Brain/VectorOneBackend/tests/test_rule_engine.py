@@ -45,15 +45,15 @@ class RuleEngineTests(unittest.TestCase):
         identifiers = {item["identifier"] for item in powershell["matched_strings"]}
         self.assertIn("$encoded_command", identifiers)
         self.assertIn("$from_base64", identifiers)
-        self.assertIn("T1059", powershell["mitre_techniques"])
+        self.assertIn("T1059.001", powershell["mitre_techniques"])
         self.assertTrue(all(item["offset"] >= 0 for item in powershell["matched_strings"]))
 
     def test_starter_sigma_rules_match_normalized_fields_and_explain_evidence(self):
         matches = ruleEngine.evaluate_sigma(
             {
-                "filename": "payload.ps1",
-                "filepath": r"C:\Users\student\Downloads\payload.ps1",
-                "filetype": ".ps1",
+                "filename": "payload.hta",
+                "filepath": r"C:\Users\student\Downloads\payload.hta",
+                "filetype": ".hta",
                 "filehash": "abc123",
                 "device_name": "lab-host",
             }
@@ -69,7 +69,7 @@ class RuleEngineTests(unittest.TestCase):
             {("TargetFilename", "endswith"), ("TargetFilename", "contains")},
         )
         self.assertTrue(
-            all(item["actual_value"] == r"C:\Users\student\Downloads\payload.ps1"
+            all(item["actual_value"] == r"C:\Users\student\Downloads\payload.hta"
                 for item in script_rule["matched_fields"])
         )
 
