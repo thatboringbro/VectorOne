@@ -104,8 +104,8 @@
   font-kerning: normal;
 }
 
-/* Light theme: only the colors change. index.html applies the saved choice before
-   the first paint, and ThemeToggle switches it. */
+/* Light theme, the default: only the colors change. index.html applies a saved dark
+   choice before the first paint, and ThemeToggle switches it. */
 :root[data-theme='light'] {
   color-scheme: light;
 

@@ -7,7 +7,7 @@
 - Process monitoring on Windows and Linux, with eight starter Sigma process rules.
 - Process tree and attack timeline views in the Console.
 - Response actions: kill a process, isolate an endpoint, and release it.
-- Light mode for the Console, with a switch in the top bar and on the sign-in page.
+- Light mode for the Console, now the default, with a switch in the top bar and on the sign-in page.
 - GNU GPLv3 license.
 - Continuous integration for the Brain, Agent, and Console.
 - `vector_one.py start --only` runs selected components, and `--brain-host` lets the Brain accept Agents on other machines.
