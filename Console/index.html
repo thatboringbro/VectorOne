@@ -6,6 +6,10 @@
     <meta name="theme-color" content="#0b0e12" />
     <meta name="description" content="VectorOne endpoint detection and response console" />
     <title>VectorOne — Security Operations</title>
+    <script>
+      // Apply the saved theme before the page is drawn, so light mode never flashes dark.
+      if (localStorage.getItem('vectorone-theme') === 'light') document.documentElement.dataset.theme = 'light'
+    </script>
   </head>
   <body>
     <div id="root"></div>

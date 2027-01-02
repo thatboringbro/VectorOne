@@ -34,7 +34,7 @@ import {
 } from 'lucide-react'
 import { apiFetch, apiJson, formatTime, SESSION_EXPIRED } from './api'
 import { ProcessesPanel, TimelinePanel } from './investigate'
-import { BrandMark, ConfirmModal, ErrorBoundary, MitreBadges, ModalError, NoticeBar, RuleMatchList, VerdictBadge, type AgentRecord, type MitreContext, type Notice, type RuleMatch } from './shared'
+import { BrandMark, ConfirmModal, ErrorBoundary, MitreBadges, ModalError, NoticeBar, RuleMatchList, ThemeToggle, VerdictBadge, type AgentRecord, type MitreContext, type Notice, type RuleMatch } from './shared'
 import { useEscape } from './useEscape'
 import './App.css'
 import './auth.css'
@@ -479,6 +479,7 @@ function Dashboard({ token, analyst, onSignOut }: { token: string; analyst: Anal
               <LockKeyhole size={13} />
               <span>Analyst approval on</span>
             </span>
+            <ThemeToggle />
           </div>
         </header>
 
@@ -1810,6 +1811,7 @@ function LoginPage({ onSignIn }: { onSignIn: (email: string, password: string) =
 
   return (
     <main className="login-screen">
+      <ThemeToggle />
       <section className="login-identity">
         <div className="login-brand">
           <span className="brand-mark"><BrandMark size={22} /></span>

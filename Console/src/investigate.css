@@ -66,7 +66,7 @@
   z-index: 40;
   display: flex;
   justify-content: flex-end;
-  background: rgba(2, 6, 12, 0.6);
+  background: var(--overlay-drawer);
   animation: modal-fade-in 0.14s ease-out;
 }
 
@@ -178,7 +178,7 @@
 }
 
 .tree-node-exited {
-  opacity: 0.68;
+  opacity: var(--exited-opacity);
 }
 
 .tree-node-suspicious {
@@ -388,7 +388,7 @@
 }
 
 .timeline-open:hover {
-  background: rgba(59, 130, 246, 0.22);
+  background: var(--accent-soft-hover);
   border-color: var(--accent);
 }
 

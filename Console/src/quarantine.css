@@ -122,9 +122,9 @@
 }
 
 .quarantine-restore-button:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.22);
+  background: var(--accent-soft-hover);
   border-color: var(--accent-hover);
-  color: #dbeafe;
+  color: var(--accent-text-strong);
 }
 
 .quarantine-purge-button {
@@ -134,9 +134,9 @@
 }
 
 .quarantine-purge-button:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.22);
+  background: var(--danger-soft-hover);
   border-color: var(--danger);
-  color: #fecaca;
+  color: var(--danger-text);
 }
 
 .quarantine-purge-button:disabled,

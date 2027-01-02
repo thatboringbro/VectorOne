@@ -1,5 +1,5 @@
-import { Component, useState, type ReactNode } from 'react'
-import { AlertTriangle, Check, ChevronDown, LoaderCircle, ShieldAlert, X } from 'lucide-react'
+import { Component, useEffect, useState, type ReactNode } from 'react'
+import { AlertTriangle, Check, ChevronDown, LoaderCircle, Moon, ShieldAlert, Sun, X } from 'lucide-react'
 import { useEscape } from './useEscape'
 
 export type MitreTechnique = {
@@ -69,6 +69,31 @@ export function BrandMark({ size = 20 }: { size?: number }) {
         strokeLinejoin="round"
       />
     </svg>
+  )
+}
+
+/** Switches between the dark and light theme and remembers the choice in this browser. */
+export function ThemeToggle() {
+  const [theme, setTheme] = useState(() => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'))
+  const next = theme === 'light' ? 'dark' : 'light'
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.theme = theme
+    // Mobile browsers color their own toolbar with this value.
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', getComputedStyle(root).getPropertyValue('--bg-app').trim())
+  }, [theme])
+
+  function toggle() {
+    localStorage.setItem('vectorone-theme', next)
+    setTheme(next)
+  }
+
+  const label = `Switch to ${next} mode`
+  return (
+    <button className="icon-button theme-toggle" onClick={toggle} title={label} aria-label={label}>
+      {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+    </button>
   )
 }
 

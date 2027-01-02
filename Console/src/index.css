@@ -32,21 +32,28 @@
   --accent: #3b82f6;
   --accent-hover: #60a5fa;
   --accent-text: #93c5fd;
+  --accent-text-strong: #dbeafe;
   --accent-soft: rgba(59, 130, 246, 0.13);
+  --accent-soft-hover: rgba(59, 130, 246, 0.22);
   --accent-border: rgba(59, 130, 246, 0.34);
 
   /* Semantic status colors */
   --danger: #f87171;
   --danger-solid: #dc2626;
   --danger-solid-hover: #ef4444;
+  --danger-text: #fecaca;
   --danger-soft: rgba(239, 68, 68, 0.13);
+  --danger-soft-hover: rgba(239, 68, 68, 0.22);
   --danger-border: rgba(248, 113, 113, 0.32);
 
   --warning: #fbbf24;
+  --warning-text: #fde68a;
   --warning-soft: rgba(245, 158, 11, 0.13);
+  --warning-soft-hover: rgba(245, 158, 11, 0.22);
   --warning-border: rgba(251, 191, 36, 0.32);
 
   --success: #34d399;
+  --success-text: #a7f3d0;
   --success-soft: rgba(16, 185, 129, 0.13);
   --success-border: rgba(52, 211, 153, 0.3);
 
@@ -56,6 +63,16 @@
 
   --neutral-soft: rgba(148, 163, 184, 0.12);
   --neutral-border: rgba(148, 163, 184, 0.24);
+
+  /* Page dimming behind dialogs and drawers */
+  --overlay-modal: rgba(2, 6, 12, 0.72);
+  --overlay-drawer: rgba(2, 6, 12, 0.62);
+
+  /* Fading of processes that have ended */
+  --exited-opacity: 0.68;
+
+  --scrollbar: rgba(148, 163, 184, 0.24);
+  --scrollbar-hover: rgba(148, 163, 184, 0.38);
 
   /* Radii & Shadows */
   --radius-xs: 4px;
@@ -85,6 +102,75 @@
   -moz-osx-font-smoothing: grayscale;
   font-optical-sizing: auto;
   font-kerning: normal;
+}
+
+/* Light theme: only the colors change. index.html applies the saved choice before
+   the first paint, and ThemeToggle switches it. */
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-app: #f3f5f9;
+  --bg-sidebar: #ffffff;
+  --bg-topbar: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #f1f4f8;
+  --bg-surface-hover: #e8edf4;
+  --bg-inset: #f7f9fc;
+  --bg-input: #ffffff;
+
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border: rgba(15, 23, 42, 0.14);
+  --border-strong: rgba(15, 23, 42, 0.24);
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #4b5a70;
+  --text-subtle: #5a687d;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #1d4ed8;
+  --accent-text-strong: #1e3a8a;
+  --accent-soft: rgba(37, 99, 235, 0.09);
+  --accent-soft-hover: rgba(37, 99, 235, 0.16);
+  --accent-border: rgba(37, 99, 235, 0.32);
+
+  --danger: #b91c1c;
+  --danger-solid-hover: #b91c1c;
+  --danger-text: #991b1b;
+  --danger-soft: rgba(220, 38, 38, 0.08);
+  --danger-soft-hover: rgba(220, 38, 38, 0.15);
+  --danger-border: rgba(220, 38, 38, 0.32);
+
+  --warning: #92400e;
+  --warning-text: #78350f;
+  --warning-soft: rgba(217, 119, 6, 0.11);
+  --warning-soft-hover: rgba(217, 119, 6, 0.2);
+  --warning-border: rgba(180, 83, 9, 0.36);
+
+  --success: #047857;
+  --success-text: #065f46;
+  --success-soft: rgba(5, 150, 105, 0.09);
+  --success-border: rgba(4, 120, 87, 0.32);
+
+  --info: #1d4ed8;
+  --info-soft: rgba(37, 99, 235, 0.09);
+  --info-border: rgba(37, 99, 235, 0.32);
+
+  --neutral-soft: rgba(71, 85, 105, 0.09);
+  --neutral-border: rgba(71, 85, 105, 0.26);
+
+  --overlay-modal: rgba(15, 23, 42, 0.45);
+  --overlay-drawer: rgba(15, 23, 42, 0.36);
+
+  --exited-opacity: 0.9;
+
+  --scrollbar: rgba(71, 85, 105, 0.36);
+  --scrollbar-hover: rgba(71, 85, 105, 0.56);
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --shadow-lg: 0 24px 64px rgba(15, 23, 42, 0.22);
 }
 
 *,
@@ -125,13 +211,13 @@ summary:focus-visible {
 
 ::selection {
   background: rgba(59, 130, 246, 0.32);
-  color: #ffffff;
+  color: var(--text-primary);
 }
 
-/* Subtle custom dark scrollbars */
+/* Subtle custom scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+  scrollbar-color: var(--scrollbar) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -144,12 +230,12 @@ summary:focus-visible {
 }
 
 *::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.24);
+  background: var(--scrollbar);
   border-radius: 9999px;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.38);
+  background: var(--scrollbar-hover);
 }
 
 #root {

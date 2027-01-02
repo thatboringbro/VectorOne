@@ -83,7 +83,7 @@
   border-radius: var(--radius-md);
   border: 1px solid var(--danger-border);
   background: var(--danger-soft);
-  color: #fecaca;
+  color: var(--danger-text);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
@@ -193,7 +193,7 @@
 }
 
 .ecs-toggle:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.22);
+  background: var(--accent-soft-hover);
 }
 
 .ecs-copy {
